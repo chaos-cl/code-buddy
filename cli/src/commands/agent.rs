@@ -29,6 +29,11 @@ const DSH_PATCH_END: &str = "# <<< code-buddy-agent-monitor <<<";
 const MAX_PUSH_ITEMS: usize = 16; // 4 pages x 4 tasks per page
 const AUTO_PRUNE_DONE_THRESHOLD: usize = 12;
 const IGNORED_SESSION_TTL: Duration = Duration::from_secs(30 * 60);
+// OpenBitFun 2.0-preview only dispatches PreToolUse / PostToolUse (plus permission
+// requests) to hooks: no `Stop` or `SessionEnd` ever arrives, so a turn has to be
+// inferred from silence. Two minutes covers a long model "thinking" gap between
+// tool calls; a tool call followed by no further activity means the turn ended.
+const OBF_IDLE_DONE_AFTER: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IngestOutcome {
@@ -44,10 +49,18 @@ pub enum AgentKind {
     Agy,
     Claude,
     Dsh,
+    Obf,
 }
 
 impl AgentKind {
-    const ALL: [Self; 5] = [Self::Codex, Self::Zcode, Self::Agy, Self::Claude, Self::Dsh];
+    const ALL: [Self; 6] = [
+        Self::Codex,
+        Self::Zcode,
+        Self::Agy,
+        Self::Claude,
+        Self::Dsh,
+        Self::Obf,
+    ];
 
     fn from_str_loose(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
@@ -56,6 +69,7 @@ impl AgentKind {
             "agy" | "antigravity" => Some(Self::Agy),
             "claude" | "claude-desktop" | "claude-code" => Some(Self::Claude),
             "dsh" | "deepseek" | "deepseek-desktop" | "deepseek-harness" => Some(Self::Dsh),
+            "obf" | "openbitfun" | "open-bitfun" => Some(Self::Obf),
             _ => None,
         }
     }
@@ -67,6 +81,7 @@ impl AgentKind {
             Self::Agy => "agy",
             Self::Claude => "claude",
             Self::Dsh => "dsh",
+            Self::Obf => "obf",
         }
     }
 
@@ -77,6 +92,7 @@ impl AgentKind {
             Self::Agy => "AGY",
             Self::Claude => "Claude",
             Self::Dsh => "DSH",
+            Self::Obf => "OBF",
         }
     }
 
@@ -87,6 +103,7 @@ impl AgentKind {
             Self::Agy => "Antigravity",
             Self::Claude => "Claude Desktop / Code",
             Self::Dsh => "DeepSeek Desktop (dsh)",
+            Self::Obf => "OpenBitFun",
         }
     }
 }
@@ -175,6 +192,31 @@ fn dsh_plugin_path(dsh_home: &Path) -> PathBuf {
     dsh_home.join("plugins").join(DSH_PLUGIN_FILENAME)
 }
 
+/// Resolve the OpenBitFun user-level hooks file (`config/hooks.json`), which hot-reloads on save.
+/// `OBF_CONFIG_HOME` overrides the auto-detected per-platform config root.
+fn obf_hooks_path(home: &Path) -> PathBuf {
+    if let Some(custom) = std::env::var_os("OBF_CONFIG_HOME") {
+        let s = custom.to_string_lossy().trim().to_string();
+        if !s.is_empty() {
+            return PathBuf::from(s).join("hooks.json");
+        }
+    }
+    let root = if cfg!(target_os = "macos") {
+        home.join("Library").join("Application Support").join("openbitfun")
+    } else if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+            .join("openbitfun")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"))
+            .join("openbitfun")
+    };
+    root.join("config").join("hooks.json")
+}
+
 fn config_path_for(agent: AgentKind, home: &Path) -> PathBuf {
     match agent {
         AgentKind::Codex => home.join(".codex").join("hooks.json"),
@@ -182,6 +224,7 @@ fn config_path_for(agent: AgentKind, home: &Path) -> PathBuf {
         AgentKind::Agy => home.join(".gemini").join("config").join("hooks.json"),
         AgentKind::Claude => home.join(".claude").join("settings.json"),
         AgentKind::Dsh => dsh_home_dir(home).join("cordis.patch.yml"),
+        AgentKind::Obf => obf_hooks_path(home),
     }
 }
 
@@ -191,7 +234,10 @@ fn resolve_cli_bin(override_bin: Option<&str>) -> String {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Ok(canon) = exe.canonicalize() {
-            return canon.to_string_lossy().to_string();
+            // Strip the Windows verbatim prefix (`\\?\C:\...`): hook commands run under
+            // `cmd.exe`, which does not reliably handle verbatim paths.
+            let s = canon.to_string_lossy().to_string();
+            return s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
         }
         return exe.to_string_lossy().to_string();
     }
@@ -619,6 +665,65 @@ pub fn remove_claude_hooks(path: &Path) -> Result<usize> {
     Ok(removed)
 }
 
+/// OpenBitFun 2.0 implements the Codex hook contract in its user-level
+/// `%APPDATA%/openbitfun/config/hooks.json` (hot-reloaded on save, gated by `app.hooks.enabled`).
+/// Hook commands execute under a PATH-restricted `cmd.exe`, so the CLI path must stay absolute.
+/// All commands exit 0 with empty stdout so built-in permission & question UIs work untouched.
+pub fn install_obf_hooks(path: &Path, bin: &str, host: &str, port: u16) -> Result<Option<PathBuf>> {
+    let mut root = read_json_object_or_empty(path)?;
+    let hooks_val = root
+        .entry("hooks".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !hooks_val.is_object() {
+        *hooks_val = Value::Object(Map::new());
+    }
+    let hooks = hooks_val.as_object_mut().unwrap();
+
+    // Only the event names OpenBitFun 2.0 actually dispatches; it logs
+    // "not a supported event name" on every hot reload for anything else, so
+    // the Claude-only `Notification` / `PostToolUseFailure` / `StopFailure` are
+    // deliberately not registered here.
+    let events: &[(&str, Option<&str>)] = &[
+        ("SessionStart", None),
+        ("UserPromptSubmit", None),
+        ("PreToolUse", Some(".*")),
+        ("PermissionRequest", Some(".*")),
+        ("PostToolUse", Some(".*")),
+        ("Stop", None),
+        ("SessionEnd", None),
+    ];
+
+    for (ev, matcher) in events {
+        let cmd = build_emit_command(bin, AgentKind::Obf, ev, host, port, None);
+        upsert_grouped_event(hooks, ev, *matcher, cmd, 5);
+    }
+
+    write_json_with_backup(path, &root)
+}
+
+pub fn remove_obf_hooks(path: &Path) -> Result<usize> {
+    if !path.exists() {
+        return Ok(0);
+    }
+    let mut root = read_json_object_or_empty(path)?;
+    let mut removed = 0usize;
+    if let Some(hooks) = root.get_mut("hooks").and_then(|v| v.as_object_mut()) {
+        let keys: Vec<String> = hooks.keys().cloned().collect();
+        for k in keys {
+            if let Some(arr) = hooks.get_mut(&k).and_then(|v| v.as_array_mut()) {
+                removed += strip_our_hooks_from_grouped_array(arr);
+                if arr.is_empty() {
+                    hooks.remove(&k);
+                }
+            }
+        }
+    }
+    if removed > 0 {
+        write_json_with_backup(path, &root)?;
+    }
+    Ok(removed)
+}
+
 const DSH_MONITOR_PLUGIN_JS: &str = r#"// Auto-generated by code-buddy (`code-buddy agent init --dsh`).
 // Zero-dependency read-only Cordis observer forwarding DeepSeek Harness (dsh)
 // session lifecycle events to the local code-buddy Agent Hub.
@@ -959,7 +1064,9 @@ fn check_installed(agent: AgentKind, path: &Path) -> bool {
                     .map(|dir| dsh_plugin_path(dir).exists())
                     .unwrap_or(false)
         }
-        AgentKind::Codex | AgentKind::Zcode | AgentKind::Claude => raw.contains(HOOK_MARKER),
+        AgentKind::Codex | AgentKind::Zcode | AgentKind::Claude | AgentKind::Obf => {
+            raw.contains(HOOK_MARKER)
+        }
     }
 }
 
@@ -1017,6 +1124,9 @@ fn run_init(args: AgentInitArgs, global: &GlobalArgs) -> Result<()> {
     if args.all || args.dsh {
         targets.push(AgentKind::Dsh);
     }
+    if args.all || args.obf {
+        targets.push(AgentKind::Obf);
+    }
 
     if targets.is_empty() {
         if args.remove {
@@ -1029,6 +1139,7 @@ fn run_init(args: AgentInitArgs, global: &GlobalArgs) -> Result<()> {
                  code-buddy agent init --agy\n  \
                  code-buddy agent init --claude\n  \
                  code-buddy agent init --dsh\n  \
+                 code-buddy agent init --obf\n  \
                  code-buddy agent init --all"
                     .into(),
             ));
@@ -1047,6 +1158,7 @@ fn run_init(args: AgentInitArgs, global: &GlobalArgs) -> Result<()> {
                 AgentKind::Agy => remove_agy_hooks(&path)?,
                 AgentKind::Claude => remove_claude_hooks(&path)?,
                 AgentKind::Dsh => remove_dsh_hooks(&dsh_home_dir(&home))?,
+                AgentKind::Obf => remove_obf_hooks(&path)?,
             };
             results.push(json!({
                 "agent": agent.as_str(),
@@ -1076,6 +1188,7 @@ fn run_init(args: AgentInitArgs, global: &GlobalArgs) -> Result<()> {
                 AgentKind::Agy => install_agy_hooks(&path, &bin, &args.hub_host, args.hub_port)?,
                 AgentKind::Claude => install_claude_hooks(&path, &bin, &args.hub_host, args.hub_port)?,
                 AgentKind::Dsh => install_dsh_hooks(&dsh_home_dir(&home), &args.hub_host, args.hub_port)?,
+                AgentKind::Obf => install_obf_hooks(&path, &bin, &args.hub_host, args.hub_port)?,
             };
             results.push(json!({
                 "agent": agent.as_str(),
@@ -1118,6 +1231,12 @@ fn run_init(args: AgentInitArgs, global: &GlobalArgs) -> Result<()> {
             ui::warn(&format!(
                 "DeepSeek Desktop (dsh) 提示: 已生成零依赖观测插件 {} 并注册至 cordis.patch.yml；请重启一次 DeepSeek Harness / dsh 生效。",
                 plugin_p.display()
+            ));
+        }
+        if targets.contains(&AgentKind::Obf) {
+            ui::warn(&format!(
+                "OpenBitFun 提示: 配置已写入 {}（保存即热加载，无需重启）；请确认 Settings → Hooks 中「Enable hooks」处于开启状态。",
+                config_path_for(AgentKind::Obf, &home).display()
             ));
         }
         let serve_hint = if args.hub_port == 17890 && args.hub_host == "127.0.0.1" {
@@ -1230,7 +1349,7 @@ impl AgentHubState {
             (AgentKind::Zcode,  "demo-5", "重构 cli stream WebSocket 心跳与退避重连", TaskStatus::Running, "正在运行 cargo test --release -- --nocapture", 340),
             (AgentKind::Dsh,    "demo-6", "优化 DeepSeek Harness 会话标题提取与子 Agent 过滤", TaskStatus::Running, "执行: cargo test agent::tests", 215),
             (AgentKind::Claude, "demo-7", "补充 n4p 插件 CRC32 单元测试与边界用例验证", TaskStatus::Running, "编辑 cli/src/n4p.rs 校验逻辑", 162),
-            (AgentKind::Codex,  "demo-8", "排查 Mac mDNS 偶发发现延迟", TaskStatus::Running, "检查 _codebuddy._tcp.local. 广播 TTL", 78),
+            (AgentKind::Obf,    "demo-8", "为 code-buddy 固件增加 OpenBitFun 2.0 Agent 看板接入", TaskStatus::Running, "执行: cargo test --locked", 96),
             (AgentKind::Agy,    "demo-9", "更新桌面 2 工厂内置 .n4p 头文件", TaskStatus::Done, "已输出 default_desktop2_n4p.h", 134),
             (AgentKind::Zcode,  "demo-10", "更新 README_zh 与 CLI 使用说明", TaskStatus::Done, "已完成文档同步", 52),
         ];
@@ -1258,6 +1377,21 @@ impl AgentHubState {
 
     pub fn prune_expired(&mut self, now: Instant) -> bool {
         let before = self.tasks.len();
+        // OpenBitFun never reports turn completion (see OBF_IDLE_DONE_AFTER), so
+        // retire its silently idle cards here; the regular done TTL below then
+        // archives them exactly like a `Stop`-driven card from any other agent.
+        for t in self.tasks.values_mut() {
+            if t.agent == AgentKind::Obf
+                && t.status == TaskStatus::Running
+                && now.saturating_duration_since(t.updated_at) > OBF_IDLE_DONE_AFTER
+            {
+                let frozen = t.elapsed_sec(now);
+                t.frozen_elapsed_sec = Some(frozen);
+                t.status = TaskStatus::Done;
+                t.detail = format!("{} · 回合已完成", t.agent.short_label());
+                t.updated_at = now;
+            }
+        }
         let ttl = self.done_ttl;
         self.tasks.retain(|_, t| {
             if t.status == TaskStatus::Done {
@@ -1420,6 +1554,14 @@ impl AgentHubState {
         let tool_name = extract_tool_name(payload);
         let tool_summary = extract_tool_summary(payload);
         let err_msg = first_str(payload, &["error", "error_message", "error_details", "reason"]);
+        // Codex-contract hosts (e.g. OpenBitFun) report tool failure via
+        // `tool_response.is_error` instead of a top-level `error` key.
+        let tool_response_err = payload
+            .get("tool_response")
+            .filter(|v| v.get("is_error").and_then(|b| b.as_bool()) == Some(true))
+            .and_then(|v| v.get("result"))
+            .and_then(|r| r.as_str())
+            .map(|s| compact_one_line(s, 36));
         let term_reason = first_str(payload, &["terminationReason", "termination_reason"]);
         let is_interrupt = payload
             .get("is_interrupt")
@@ -1483,8 +1625,12 @@ impl AgentHubState {
                 }
             }
             "PostToolUse" => {
-                if let Some(err) = err_msg.filter(|s| !s.is_empty()) {
-                    (TaskStatus::Running, format!("工具返回错误: {}", compact_one_line(err, 36)))
+                let err = err_msg
+                    .filter(|s| !s.is_empty())
+                    .map(|s| compact_one_line(s, 36))
+                    .or(tool_response_err);
+                if let Some(err) = err {
+                    (TaskStatus::Running, format!("工具返回错误: {err}"))
                 } else {
                     let target = tool_name.unwrap_or_else(|| "工具".into());
                     (TaskStatus::Running, format!("已完成 {target}，继续思考"))
@@ -1553,6 +1699,18 @@ impl AgentHubState {
             let fallback_title = prompt_title
                 .clone()
                 .or_else(|| project_name.clone())
+                .map(|t| {
+                    // OpenBitFun cards usually fall back to the project folder because
+                    // no `UserPromptSubmit` hook fires (see OBF_IDLE_DONE_AFTER). Several
+                    // concurrent sessions in one folder would then share a title, so
+                    // tell them apart with the tail of the session id.
+                    if agent == AgentKind::Obf && session_id.len() >= 4 {
+                        let tail: String = session_id.chars().rev().take(4).collect();
+                        format!("{t} · {}", tail.chars().rev().collect::<String>())
+                    } else {
+                        t
+                    }
+                })
                 .unwrap_or_else(|| format!("{} 任务", agent.short_label()));
             AgentTaskRecord {
                 key: key.clone(),
@@ -1658,9 +1816,10 @@ impl AgentHubState {
         let count_zcode = list.iter().filter(|t| t.agent == AgentKind::Zcode).count();
         let count_claude = list.iter().filter(|t| t.agent == AgentKind::Claude).count();
         let count_dsh = list.iter().filter(|t| t.agent == AgentKind::Dsh).count();
+        let count_obf = list.iter().filter(|t| t.agent == AgentKind::Obf).count();
 
         let footer_left = if !hub_online {
-            "支持: Codex/AGY/ZCode/Claude/DSH".to_string()
+            "支持: Codex/AGY/ZCode/Claude/DSH/OBF".to_string()
         } else if total == 0 {
             "Hooks 就绪 · 按需推送".to_string()
         } else {
@@ -1679,6 +1838,9 @@ impl AgentHubState {
             }
             if count_dsh > 0 {
                 parts.push(format!("DSH {count_dsh}"));
+            }
+            if count_obf > 0 {
+                parts.push(format!("OBF {count_obf}"));
             }
             parts.join("  ")
         };
@@ -2021,7 +2183,7 @@ async fn run_serve(args: AgentServeArgs, global: &GlobalArgs) -> Result<()> {
     let ttl_sec = args.heartbeat.saturating_mul(2).saturating_add(20).max(45);
 
     ui::section("Agent 本地状态聚合服务 (Hub)");
-    ui::kv("HTTP Hook 入口", format!("http://{bind_addr}/hook/{{codex|zcode|agy|claude|dsh}}"));
+    ui::kv("HTTP Hook 入口", format!("http://{bind_addr}/hook/{{codex|zcode|agy|claude|dsh|obf}}"));
     ui::kv("状态查询 API", format!("http://{bind_addr}/status"));
     ui::kv("WebSocket 广播", format!("ws://{bind_addr}/ws"));
     ui::kv(
@@ -2869,5 +3031,239 @@ mod tests {
             .unwrap();
         assert_eq!(claude_item["status"], "error");
         assert!(claude_item["detail"].as_str().unwrap().contains("rate limit exceeded"));
+    }
+
+    #[test]
+    fn obf_init_preserves_user_hooks_is_idempotent_and_removes_cleanly() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("hooks.json");
+        fs::write(
+            &path,
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo custom"}]}]}}"#,
+        )
+        .unwrap();
+
+        let bin = r#"C:\Users\dev\.cargo\bin\code-buddy.exe"#;
+        install_obf_hooks(&path, bin, "127.0.0.1", 17890).unwrap();
+        install_obf_hooks(&path, bin, "127.0.0.1", 17890).unwrap();
+
+        assert!(check_installed(AgentKind::Obf, &path));
+        let val: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        // 1 custom + 1 code-buddy (deduplicated)
+        assert_eq!(val["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(val["hooks"]["PermissionRequest"].as_array().unwrap().len(), 1);
+        // OpenBitFun rejects Claude-only event names, so none of them may be written.
+        assert_eq!(val["hooks"].as_object().unwrap().len(), 7);
+        for ev in ["Notification", "PostToolUseFailure", "StopFailure"] {
+            assert!(val["hooks"].get(ev).is_none(), "{ev} is not an OpenBitFun event");
+        }
+
+        // The hook command must target the `obf` slug and keep the absolute CLI path,
+        // because OpenBitFun runs hook commands under a PATH-restricted `cmd.exe`.
+        let pre = &val["hooks"]["PreToolUse"][0]["hooks"][0]["command"];
+        let pre = pre.as_str().unwrap();
+        assert!(pre.contains("agent emit --agent obf --event PreToolUse"));
+        assert!(pre.contains("--hub-port 17890"));
+        assert!(!pre.contains("--stdout-json"), "OBF hooks must not emit a decision on stdout");
+
+        let removed = remove_obf_hooks(&path).unwrap();
+        assert_eq!(removed, 7);
+        assert!(!check_installed(AgentKind::Obf, &path));
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert!(after["hooks"].get("PreToolUse").is_none());
+    }
+
+    #[test]
+    fn obf_ingests_real_hook_payloads_into_the_shared_state_machine() {
+        let mut hub = AgentHubState::new(Duration::from_secs(180));
+        let sid = "9da9add7-ac36-4619-adee-42d434104bf0";
+        let cwd = "C:\\Users\\dev\\Projects\\firmware-tools";
+
+        // Verbatim `PreToolUse` / `PostToolUse` shapes captured from OpenBitFun
+        // 2.0.0-preview stdin. In this build these two (plus permission requests) are
+        // the only events OpenBitFun dispatches to hooks: a probe session that ran
+        // start -> prompt -> tool -> finish never produced `SessionStart`,
+        // `UserPromptSubmit`, `Stop` or `SessionEnd`.
+        assert!(matches!(
+            hub.ingest_hook(
+                AgentKind::Obf,
+                "PreToolUse",
+                &json!({
+                    "cwd": cwd,
+                    "hook_event_name": "PreToolUse",
+                    "model": "model_46af1e80ce2d",
+                    "permission_mode": "default",
+                    "session_id": sid,
+                    "tool_input": {"cmd": "cargo test --locked", "workdir": cwd},
+                    "tool_name": "ExecCommand",
+                    "tool_use_id": "call_a97a7c62f44e4c6b91e68ad4",
+                    "transcript_path": null,
+                    "turn_id": "65b1bb2e-648d-46c0-ab35-da145f2a2390"
+                })
+            ),
+            IngestOutcome::Updated(_)
+        ));
+
+        let payload = hub.build_device_payload("desktop2_agent", None, 90, true);
+        let items = payload["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["agent"], "obf");
+        assert_eq!(items[0]["status"], "running");
+        // No prompt hook fires, so the title is the project folder plus the tail of
+        // the session id (several sessions share one folder on a real desktop).
+        assert_eq!(items[0]["title"], "firmware-tools · 4bf0");
+        // `tool_input.cmd` is picked up as the running detail, like `command` for other hosts.
+        assert!(items[0]["detail"].as_str().unwrap().contains("cargo test --locked"));
+        assert!(items[0]["detail"].as_str().unwrap().starts_with("OBF · "));
+        let footer = payload["vars"]["agent.footer_left"].as_str().unwrap();
+        assert!(footer.contains("OBF 1"));
+
+        // `tool_response.is_error` (no top-level `error` key) still surfaces as a tool error.
+        assert!(matches!(
+            hub.ingest_hook(
+                AgentKind::Obf,
+                "PostToolUse",
+                &json!({
+                    "cwd": cwd,
+                    "hook_event_name": "PostToolUse",
+                    "session_id": sid,
+                    "turn_id": "65b1bb2e-648d-46c0-ab35-da145f2a2390",
+                    "tool_name": "ExecCommand",
+                    "tool_input": {"cmd": "cargo test --locked"},
+                    "tool_response": {"is_error": true, "result": "error: could not compile `code-buddy`"},
+                    "tool_use_id": "call_6c894b97c9ef4f3d88f3aaa3",
+                    "transcript_path": null
+                })
+            ),
+            IngestOutcome::Updated(_)
+        ));
+        let payload2 = hub.build_device_payload("desktop2_agent", None, 90, true);
+        let item = &payload2["items"].as_array().unwrap()[0];
+        assert_eq!(item["status"], "running");
+        assert!(item["detail"].as_str().unwrap().contains("工具返回错误"));
+
+        // Two concurrent sessions in the same folder stay distinguishable.
+        assert!(matches!(
+            hub.ingest_hook(
+                AgentKind::Obf,
+                "PreToolUse",
+                &json!({
+                    "cwd": cwd,
+                    "hook_event_name": "PreToolUse",
+                    "session_id": "7616e84c-739c-4b04-a706-ffe7b9715f29",
+                    "tool_name": "Read",
+                    "tool_input": {"file_path": "C:\\x\\README.md"},
+                    "turn_id": "turn_bfb13de4-bb91-41d5-8097-ec6a6f83a38c"
+                })
+            ),
+            IngestOutcome::Updated(_)
+        ));
+        let payload2b = hub.build_device_payload("desktop2_agent", None, 90, true);
+        let titles: Vec<&str> = payload2b["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(titles.len(), 2);
+        assert_ne!(titles[0], titles[1]);
+        assert!(titles.iter().all(|t| t.starts_with("firmware-tools · ")));
+
+        // A real `Stop` still works if a future OpenBitFun build starts sending one.
+        assert!(matches!(
+            hub.ingest_hook(
+                AgentKind::Obf,
+                "Stop",
+                &json!({"cwd": cwd, "hook_event_name": "Stop", "session_id": sid})
+            ),
+            IngestOutcome::Updated(_)
+        ));
+        let payload3 = hub.build_device_payload("desktop2_agent", None, 90, true);
+        let stopped = payload3["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["title"].as_str().unwrap().ends_with("4bf0"))
+            .unwrap();
+        assert_eq!(stopped["status"], "done");
+
+        assert!(AgentKind::from_str_loose("openbitfun") == Some(AgentKind::Obf));
+        assert!(AgentKind::from_str_loose("OBf") == Some(AgentKind::Obf));
+        assert!(AgentKind::from_str_loose("nope").is_none());
+    }
+
+    #[test]
+    fn obf_idle_cards_retire_but_other_agents_keep_their_running_cards() {
+        let mut hub = AgentHubState::new(Duration::from_secs(180));
+        let t0 = Instant::now();
+        let pre = |sid: &str, tool: &str| {
+            json!({
+                "cwd": "C:\\w",
+                "hook_event_name": "PreToolUse",
+                "session_id": sid,
+                "tool_name": tool,
+                "tool_input": {"cmd": "echo hi"},
+                "turn_id": "t"
+            })
+        };
+        // OpenBitFun only ever sends tool events; Codex has `Stop`, so it may legitimately
+        // sit in `running` for a long turn without any tool call.
+        assert!(matches!(
+            hub.ingest_hook(AgentKind::Obf, "PreToolUse", &pre("obf-1", "ExecCommand")),
+            IngestOutcome::Updated(_)
+        ));
+        assert!(matches!(
+            hub.ingest_hook(AgentKind::Codex, "UserPromptSubmit", &json!({"prompt": "长任务"})),
+            IngestOutcome::Updated(_)
+        ));
+
+        // Just under the idle window: both still running.
+        hub.prune_expired(t0 + OBF_IDLE_DONE_AFTER - Duration::from_secs(1));
+        let status_of = |hub: &mut AgentHubState, agent: &str| {
+            let p = hub.build_device_payload("desktop2_agent", None, 90, true);
+            p["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["agent"] == agent)
+                .map(|i| i["status"].as_str().unwrap().to_string())
+        };
+        assert_eq!(status_of(&mut hub, "obf").as_deref(), Some("running"));
+
+        // Past the idle window: only the OpenBitFun card is retired to `done`.
+        hub.prune_expired(t0 + OBF_IDLE_DONE_AFTER + Duration::from_secs(1));
+        assert_eq!(status_of(&mut hub, "obf").as_deref(), Some("done"));
+        assert_eq!(status_of(&mut hub, "codex").as_deref(), Some("running"));
+
+        // A late tool call means the turn was actually still going (e.g. the model
+        // thought for a long time): the card returns to `running` and keeps its
+        // accumulated time instead of restarting from zero. (`ingest_hook` stamps
+        // with the real clock, so elapsed reads as the frozen 120s here.)
+        assert!(matches!(
+            hub.ingest_hook(AgentKind::Obf, "PostToolUse", &pre("obf-1", "ExecCommand")),
+            IngestOutcome::Updated(_)
+        ));
+        assert_eq!(status_of(&mut hub, "obf").as_deref(), Some("running"));
+        {
+            let p = hub.build_device_payload("desktop2_agent", None, 90, true);
+            let obf = p["items"].as_array().unwrap().iter().find(|i| i["agent"] == "obf").unwrap();
+            let elapsed = obf["elapsed_sec"].as_u64().unwrap();
+            assert!(elapsed >= 120, "elapsed should carry over, got {elapsed}");
+        }
+
+        // It is idle again from here, so it retires once more ...
+        let t_revived = Instant::now();
+        hub.prune_expired(t_revived + OBF_IDLE_DONE_AFTER + Duration::from_secs(1));
+        assert_eq!(status_of(&mut hub, "obf").as_deref(), Some("done"));
+
+        // ...and then ages out through the regular done TTL like any other card.
+        // The TTL counts from the moment the card was retired, not the last tool call.
+        let retired_at = t_revived + OBF_IDLE_DONE_AFTER + Duration::from_secs(1);
+        hub.prune_expired(retired_at + Duration::from_secs(180) - Duration::from_secs(1));
+        assert_eq!(status_of(&mut hub, "obf").as_deref(), Some("done"));
+        hub.prune_expired(retired_at + Duration::from_secs(180) + Duration::from_secs(1));
+        assert_eq!(status_of(&mut hub, "obf"), None);
+        assert_eq!(status_of(&mut hub, "codex").as_deref(), Some("running"));
     }
 }

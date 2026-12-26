@@ -773,7 +773,7 @@
   <main class="stage">
     <div class="stage-header">
       <h1>Zectrix NOTE4 · 桌面 2 原型（Agent 任务看板 · 400×300）</h1>
-      <p>支持多 Agent 并发任务监控（Codex / ZCode / Antigravity / Claude / DSH），纯 1bpp 强对比分级预警，直接映射 .n4p 插件绘制原语</p>
+      <p>支持多 Agent 并发任务监控（Codex / ZCode / Antigravity / Claude / DSH / OpenBitFun），纯 1bpp 强对比分级预警，直接映射 .n4p 插件绘制原语</p>
     </div>
 
     <div class="toolbar">
@@ -1044,6 +1044,13 @@
           <circle cx="8.2" cy="10.6" r="1.1" fill="${ink}"/>
         </svg>`;
       }
+      if (agent === 'obf') {
+        // OpenBitFun: Solid rounded badge with a white hexagon ring (the brand mark reduced to 1bpp)
+        return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="1" y="1" width="22" height="22" rx="5" fill="${ink}"/>
+          <polygon points="12,4 19.6,8.4 19.6,15.6 12,20 4.4,15.6 4.4,8.4" fill="none" stroke="${paper}" stroke-width="2" stroke-linejoin="miter"/>
+        </svg>`;
+      }
       // Fallback generic agent icon
       return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">
         <rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="none" stroke="${ink}" stroke-width="2"/>
@@ -1096,6 +1103,7 @@
       zcode:  { label: 'ZCode', short: 'ZCode' },
       claude: { label: 'Claude Desktop / Code', short: 'Claude' },
       dsh:    { label: 'DeepSeek Desktop (dsh)', short: 'DSH' },
+      obf:    { label: 'OpenBitFun 2.0', short: 'OBF' },
     };
 
     const STATUS_META = {
@@ -1265,6 +1273,7 @@
               ${agentIconSvg('zcode', 24)}
               ${agentIconSvg('claude', 24)}
               ${agentIconSvg('dsh', 24)}
+              ${agentIconSvg('obf', 24)}
             </div>
             <div class="empty-title">本地 Agent 聚合服务未开启</div>
             <div class="empty-sub">在电脑终端运行以下指令即可实时接收任务状态</div>
@@ -1280,9 +1289,10 @@
               ${agentIconSvg('zcode', 24)}
               ${agentIconSvg('claude', 24)}
               ${agentIconSvg('dsh', 24)}
+              ${agentIconSvg('obf', 24)}
             </div>
             <div class="empty-title">当前无活跃 Agent 任务</div>
-            <div class="empty-sub">已接入 Codex · AGY · ZCode · Claude · DSH<br/>任一任务启动、待确认或待审批时将即时刷新</div>
+            <div class="empty-sub">已接入 Codex · AGY · ZCode · Claude · DSH · OBF<br/>任一任务启动、待确认或待审批时将即时刷新</div>
           </div>
         `;
       } else {
@@ -1315,16 +1325,16 @@
       }
 
       // Footer breakdown by agent
-      const counts = { codex: 0, agy: 0, zcode: 0, claude: 0, dsh: 0 };
+      const counts = { codex: 0, agy: 0, zcode: 0, claude: 0, dsh: 0, obf: 0 };
       ordered.forEach(t => { if (counts[t.agent] !== undefined) counts[t.agent]++; });
 
       let footerLeftHtml = '';
       if (state.hub === 'offline') {
-        footerLeftHtml = `<span class="footer-agent-chip">支持: Codex/AGY/ZCode/Claude/DSH</span>`;
+        footerLeftHtml = `<span class="footer-agent-chip">支持: Codex/AGY/ZCode/Claude/DSH/OBF</span>`;
       } else if (ordered.length === 0) {
         footerLeftHtml = `<span class="footer-agent-chip">Hooks 就绪 · 按需推送</span>`;
       } else {
-        footerLeftHtml = ['codex', 'agy', 'zcode', 'claude', 'dsh']
+        footerLeftHtml = ['codex', 'agy', 'zcode', 'claude', 'dsh', 'obf']
           .filter(k => counts[k] > 0)
           .map(k => `<span class="footer-agent-chip">${agentIconSvg(k, 13)}<span>${AGENT_META[k].short} ${counts[k]}</span></span>`)
           .join('');
@@ -1383,6 +1393,7 @@
               <option value="zcode" ${t.agent === 'zcode' ? 'selected' : ''}>ZCode</option>
               <option value="claude" ${t.agent === 'claude' ? 'selected' : ''}>Claude</option>
               <option value="dsh" ${t.agent === 'dsh' ? 'selected' : ''}>DSH</option>
+              <option value="obf" ${t.agent === 'obf' ? 'selected' : ''}>OBF</option>
             </select>
             <select class="ed-status" style="width:110px">
               <option value="approval" ${t.status === 'approval' ? 'selected' : ''}>待审批</option>
@@ -1498,7 +1509,7 @@
     });
 
     document.getElementById('addTaskBtn').addEventListener('click', () => {
-      const agents = ['codex', 'agy', 'zcode', 'claude', 'dsh'];
+      const agents = ['codex', 'agy', 'zcode', 'claude', 'dsh', 'obf'];
       const agent = agents[state.tasks.length % agents.length];
       state.hub = 'online';
       document.getElementById('hubSelect').value = 'online';

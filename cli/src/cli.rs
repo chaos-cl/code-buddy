@@ -124,7 +124,7 @@ pub enum Commands {
     /// 向固件负一屏推送实时文本流（支持 HTTP / WebSocket / 日志流）
     Stream(StreamArgs),
 
-    /// 管理 Agent（Codex / ZCode / Antigravity / Claude / DSH）Hooks 配置与本地状态聚合推送服务
+    /// 管理 Agent（Codex / ZCode / Antigravity / Claude / DSH / OpenBitFun）Hooks 配置与本地状态聚合推送服务
     Agent(AgentArgs),
 
     /// 查看 CLI 版本、构建信息与支持的协议/连接方式
@@ -603,7 +603,7 @@ pub struct AgentArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AgentCommand {
-    /// 一键初始化（或卸载/查看）Codex / ZCode / Antigravity / Claude / DSH 的 Hooks 配置
+    /// 一键初始化（或卸载/查看）Codex / ZCode / Antigravity / Claude / DSH / OpenBitFun 的 Hooks 配置
     Init(AgentInitArgs),
 
     /// 启动本机轻量 Agent 状态聚合服务（默认不开启），实时推送多 Agent 任务到桌面 2
@@ -637,7 +637,11 @@ pub struct AgentInitArgs {
     #[arg(long, aliases = ["deepseek", "deepseek-desktop"])]
     pub dsh: bool,
 
-    /// 同时初始化全部支持的 Agent（Codex + ZCode + Antigravity + Claude + DSH）
+    /// 初始化 OpenBitFun 2.0 用户级 %APPDATA%/openbitfun/config/hooks.json（保存即热加载）
+    #[arg(long, aliases = ["openbitfun", "open-bitfun"])]
+    pub obf: bool,
+
+    /// 同时初始化全部支持的 Agent（Codex + ZCode + Antigravity + Claude + DSH + OpenBitFun）
     #[arg(long)]
     pub all: bool,
 
@@ -699,7 +703,7 @@ pub struct AgentServeArgs {
 
 #[derive(Debug, Args)]
 pub struct AgentEmitArgs {
-    /// 来源 Agent 标识（codex / zcode / agy / claude / dsh）
+    /// 来源 Agent 标识（codex / zcode / agy / claude / dsh / obf）
     #[arg(long)]
     pub agent: String,
 
@@ -815,6 +819,7 @@ mod tests {
             "init",
             "--claude-desktop",
             "--deepseek",
+            "--openbitfun",
         ])
         .unwrap();
         match init_new.command {
@@ -823,6 +828,7 @@ mod tests {
             }) => {
                 assert!(init.claude);
                 assert!(init.dsh);
+                assert!(init.obf);
                 assert!(!init.all);
             }
             other => panic!("unexpected command: {other:?}"),

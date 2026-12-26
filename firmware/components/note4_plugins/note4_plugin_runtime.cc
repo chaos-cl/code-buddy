@@ -504,6 +504,7 @@ void Note4DesktopPlugin::RebuildAgentSummaryVarsLocked() {
     size_t c_zcode = 0;
     size_t c_claude = 0;
     size_t c_dsh = 0;
+    size_t c_obf = 0;
 
     for (const auto& item : pushed_items_) {
         auto st_it = item.fields.find("status");
@@ -520,6 +521,7 @@ void Note4DesktopPlugin::RebuildAgentSummaryVarsLocked() {
         else if (ag == "zcode") ++c_zcode;
         else if (ag == "claude") ++c_claude;
         else if (ag == "dsh") ++c_dsh;
+        else if (ag == "obf") ++c_obf;
     }
 
     if (urgent > 0) {
@@ -567,6 +569,10 @@ void Note4DesktopPlugin::RebuildAgentSummaryVarsLocked() {
         if (c_dsh > 0) {
             if (!fl.empty()) fl += "  ";
             fl += "DSH " + std::to_string(c_dsh);
+        }
+        if (c_obf > 0) {
+            if (!fl.empty()) fl += "  ";
+            fl += "OBF " + std::to_string(c_obf);
         }
         pushed_vars_["agent.footer_left"] = fl.empty() ? "Agent 活跃中" : fl;
     }

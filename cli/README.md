@@ -35,7 +35,7 @@
   - **WebSocket 流**：连接 `ws://` / `wss://` 实时转发文本帧（支持初始订阅消息、断线重连与 `--json-path`）
   - 自动清理 ANSI 颜色转义序列并校验可打印 UTF-8，确保墨水屏清晰显示
 - **多 Agent 任务看板接入与推送（`agent`）**
-  - `code-buddy agent init` 一键无损初始化、检查或卸载 **Codex (Desktop / CLI)**、**ZCode CLI**、**Antigravity (AGY)**、**Claude Desktop / Code** 与 **DeepSeek Desktop (`dsh`)** 的 Hooks / 观测插件配置（自动备份原配置为 `.code-buddy.bak`）
+  - `code-buddy agent init` 一键无损初始化、检查或卸载 **Codex (Desktop / CLI)**、**ZCode CLI**、**Antigravity (AGY)**、**Claude Desktop / Code**、**DeepSeek Desktop (`dsh`)** 与 **OpenBitFun 2.0 (`obf`)** 的 Hooks / 观测插件配置（自动备份原配置为 `.code-buddy.bak`）
   - `code-buddy agent serve`（别名 `agent hub`）按需启动本机轻量 HTTP/WebSocket 状态聚合服务，通过 **Wi-Fi / BLE / USB** 实时推送多 Agent 任务状态（待审批 / 待确认 / 异常中断 / 执行中 / 已完成）到设备桌面 2
 - **帮助与版本**
   - `code-buddy --help` / `code-buddy help <子命令>`、`code-buddy version` / `code-buddy --version`
@@ -187,14 +187,14 @@ code-buddy stream clear
 
 ### 8. 多 Agent 任务看板（桌面 2：`agent`）
 
-将本机运行的 **Codex (Desktop / CLI)**、**ZCode CLI**、**Antigravity (AGY)**、**Claude Desktop / Code** 与 **DeepSeek Desktop (`dsh`)** 的任务状态实时聚合推送到 Note 4 桌面 2（支持 **Wi-Fi / BLE / USB** 全部通道；BLE 下依托持久会话代理，运行 `agent serve` 期间仍可并发执行 `status`、`logs` 等命令）：
+将本机运行的 **Codex (Desktop / CLI)**、**ZCode CLI**、**Antigravity (AGY)**、**Claude Desktop / Code**、**DeepSeek Desktop (`dsh`)** 与 **OpenBitFun 2.0 (`obf`)** 的任务状态实时聚合推送到 Note 4 桌面 2（支持 **Wi-Fi / BLE / USB** 全部通道；BLE 下依托持久会话代理，运行 `agent serve` 期间仍可并发执行 `status`、`logs` 等命令）：
 
 ```bash
 # 1. 一键初始化全部支持的 Agent Hooks / 插件（无损合并并自动生成 .code-buddy.bak 备份）
 code-buddy agent init --all
 
-# 也可按需单独初始化（支持 --codex / --zcode / --agy / --claude / --dsh）、查看状态或卸载
-code-buddy agent init --claude --dsh
+# 也可按需单独初始化（支持 --codex / --zcode / --agy / --claude / --dsh / --obf）、查看状态或卸载
+code-buddy agent init --claude --dsh --obf
 code-buddy agent init --status
 code-buddy agent init --remove --all
 
@@ -217,6 +217,11 @@ code-buddy agent serve --no-device
 - `GET http://127.0.0.1:17890/status` — 查看当前聚合的任务快照 JSON
 - `POST http://127.0.0.1:17890/clear`（追加 `?all=1` 清空全部）— 清理已完成任务
 - `ws://127.0.0.1:17890/ws` — 实时订阅状态变更广播
+
+> **OpenBitFun 2.0-preview 的行为差异**：该版本只向 Hook 派发 `PreToolUse` / `PostToolUse`（及权限请求），不会触发 `UserPromptSubmit` / `Stop` / `SessionStart` / `SessionEnd`。因此：
+> - **回合结束靠空闲推断**：某张 OBF 卡片若 **120 秒**内没有任何新的工具调用，会自动转为「已完成」，随后按 `--done-ttl` 正常归档。模型长时间思考（两次工具调用间隔超过 2 分钟）时，卡片可能提前显示「已完成」，下一次工具调用会把它重新置回「执行中」。
+> - **标题为项目目录名 + 会话 ID 后 4 位**（如 `my-project · 3f9a`），因为拿不到用户提示词；同一目录下并发多个会话时靠后缀区分。
+> - Hooks 写入 `%APPDATA%\openbitfun\config\hooks.json`（保存即热加载），需在 OpenBitFun 设置中保持 **Hooks 已启用**。Hook 命令使用 CLI 绝对路径，移动 `code-buddy.exe` 后请重新执行 `code-buddy agent init --obf`。
 
 ### 9. 帮助与版本
 

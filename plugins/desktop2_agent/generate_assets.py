@@ -123,6 +123,40 @@ def gen_dsh():
     img.save(ASSETS_DIR / "dsh.png")
 
 
+def gen_obf():
+    """24x24 solid rounded badge with a white hexagon ring (OpenBitFun mark)."""
+    img, d = make_canvas(24, 24, WHITE)
+    d.rounded_rectangle([1, 1, 22, 22], radius=5, fill=BLACK)
+    # OpenBitFun's brand mark is a stack of rotating hexagon outlines; at 1bpp/24px
+    # only a single 2px hexagon ring survives, so reduce the mark to that.
+    hexring = [
+        "....########....",
+        "...##########...",
+        "..###......###..",
+        ".###........###.",
+        ".##..........##.",
+        "###..........###",
+        "##............##",
+        "##............##",
+        "##............##",
+        "##............##",
+        "##............##",
+        "###..........###",
+        ".##..........##.",
+        ".###........###.",
+        "..###......###..",
+        "...##########...",
+        "....########....",
+    ]
+    px = img.load()
+    ox, oy = 4, 4
+    for ry, row in enumerate(hexring):
+        for rx, ch in enumerate(row):
+            if ch == "#":
+                px[ox + rx, oy + ry] = WHITE
+    img.save(ASSETS_DIR / "obf.png")
+
+
 def gen_generic():
     """24x24 fallback generic agent badge."""
     img, d = make_canvas(24, 24, WHITE)
@@ -260,6 +294,7 @@ def main():
     gen_zcode()
     gen_claude()
     gen_dsh()
+    gen_obf()
     gen_generic()
     gen_hub_dots()
     gen_err_bar()
