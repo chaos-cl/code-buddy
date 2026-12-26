@@ -106,11 +106,13 @@ void Note4SettingsUi::DrawMenuScreen(const char* breadcrumb,
         }
 
         const bool ink_black = !active;
-        canvas_->TextUtf8(box_x + 12, y + 9, rows[idx].label.c_str(),
-                          Note4FontZh14(), ink_black);
+        // Row box is 34px: zh18 ink y+2..20 -> dy 6 centres it (8..26);
+        // zh16 ink y+2..17 -> dy 7 (9..24).
+        canvas_->TextUtf8(box_x + 12, y + 6, rows[idx].label.c_str(),
+                          Note4FontZh18(), ink_black);
         if (!rows[idx].value.empty()) {
-            canvas_->TextUtf8Right(box_x + box_w - 12, y + 10,
-                                   rows[idx].value.c_str(), Note4FontZh12(),
+            canvas_->TextUtf8Right(box_x + box_w - 12, y + 7,
+                                   rows[idx].value.c_str(), Note4FontZh16(),
                                    ink_black);
         }
     }
@@ -131,10 +133,10 @@ void Note4SettingsUi::DrawMenuScreen(const char* breadcrumb,
         canvas_->FillRoundRect(track_x, thumb_y, 5, thumb_h, 2, true);
     }
 
-    // Official-style footer bar
+    // Official-style footer bar (band 274..300; zh16 ink 280..297)
     canvas_->HLine(0, kFooterTop, Note4Canvas::kWidth, true);
-    canvas_->TextUtf8Centered(Note4Canvas::kWidth / 2, kFooterTop + 6, footer,
-                              Note4FontZh12(), true);
+    canvas_->TextUtf8Centered(Note4Canvas::kWidth / 2, kFooterTop + 4, footer,
+                              Note4FontZh16(), true);
 }
 
 Note4SettingsUi::MenuResult Note4SettingsUi::RunMenuLoop(
@@ -209,7 +211,8 @@ Note4SettingsUi::ConfirmResult Note4SettingsUi::RunConfirmDialog(
     (void)cb;
     // Default focus on "确认" for quick OK confirmation, UP/DOWN switches to "取消"
     bool confirm_selected = true;
-    constexpr Note4Rect kBox = {48, 76, 304, 144};
+    // 344px wide so the longest zh16 prompt (287px) keeps ~24px side margins.
+    constexpr Note4Rect kBox = {28, 76, 344, 144};
 
     auto draw_dialog = [&]() {
         if (canvas_ == nullptr) return;
@@ -221,47 +224,48 @@ Note4SettingsUi::ConfirmResult Note4SettingsUi::RunConfirmDialog(
         canvas_->Rect(kBox.x + 1, kBox.y + 1, kBox.width - 2, kBox.height - 2,
                       true);
 
-        // Inverted header
+        // Inverted header: 28px band (y+2..y+30); zh18 ink y+5+2..20 = y+7..25.
         canvas_->FillRect(kBox.x + 2, kBox.y + 2, kBox.width - 4, 28, true);
-        canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 8, title,
-                                  Note4FontZh14(), false);
+        canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 5, title,
+                                  Note4FontZh18(), false);
 
-        // Prompt text
+        // Prompt text: zh16 lines (21px box) centred between header and buttons.
         if (line2 != nullptr && line2[0] != '\0') {
             canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 44,
-                                      line1, Note4FontZh12(), true);
-            canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 64,
-                                      line2, Note4FontZh12(), true);
+                                      line1, Note4FontZh16(), true);
+            canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 65,
+                                      line2, Note4FontZh16(), true);
         } else {
-            canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 54,
-                                      line1, Note4FontZh14(), true);
+            canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 55,
+                                      line1, Note4FontZh18(), true);
         }
 
-        // Two buttons: [ 取消 ] [ 确认 ]
+        // Two buttons: [ 取消 ] [ 确认 ]  (30px tall; zh18 ink y+5+2..20)
         const int btn_w = 104;
         const int btn_h = 30;
         const int btn_y = kBox.y + kBox.height - 42;
+        const int btn_text_dy = (btn_h - Note4FontZh18().line_height) / 2;
         const int cancel_x = kBox.x + 28;
         const int ok_x = kBox.x + kBox.width - 28 - btn_w;
 
         if (!confirm_selected) {
             canvas_->FillRoundRect(cancel_x, btn_y, btn_w, btn_h, 4, true);
-            canvas_->TextUtf8Centered(cancel_x + btn_w / 2, btn_y + 7, "取消",
-                                      Note4FontZh14(), false);
+            canvas_->TextUtf8Centered(cancel_x + btn_w / 2, btn_y + btn_text_dy, "取消",
+                                      Note4FontZh18(), false);
         } else {
             canvas_->RoundRect(cancel_x, btn_y, btn_w, btn_h, 4, true);
-            canvas_->TextUtf8Centered(cancel_x + btn_w / 2, btn_y + 7, "取消",
-                                      Note4FontZh14(), true);
+            canvas_->TextUtf8Centered(cancel_x + btn_w / 2, btn_y + btn_text_dy, "取消",
+                                      Note4FontZh18(), true);
         }
 
         if (confirm_selected) {
             canvas_->FillRoundRect(ok_x, btn_y, btn_w, btn_h, 4, true);
-            canvas_->TextUtf8Centered(ok_x + btn_w / 2, btn_y + 7, "确认",
-                                      Note4FontZh14(), false);
+            canvas_->TextUtf8Centered(ok_x + btn_w / 2, btn_y + btn_text_dy, "确认",
+                                      Note4FontZh18(), false);
         } else {
             canvas_->RoundRect(ok_x, btn_y, btn_w, btn_h, 4, true);
-            canvas_->TextUtf8Centered(ok_x + btn_w / 2, btn_y + 7, "确认",
-                                      Note4FontZh14(), true);
+            canvas_->TextUtf8Centered(ok_x + btn_w / 2, btn_y + btn_text_dy, "确认",
+                                      Note4FontZh18(), true);
         }
     };
 
@@ -309,17 +313,19 @@ void Note4SettingsUi::ShowToast(const char* title, const char* message,
     sb.left_label = title;
     Note4StatusBar::Render(*canvas_, sb);
 
-    constexpr Note4Rect kBox = {48, 96, 304, 108};
+    constexpr Note4Rect kBox = {28, 96, 344, 108};
     canvas_->FillRect(kBox.x + 3, kBox.y + 3, kBox.width, kBox.height, true);
     canvas_->FillRect(kBox.x, kBox.y, kBox.width, kBox.height, false);
     canvas_->Rect(kBox.x, kBox.y, kBox.width, kBox.height, true);
     canvas_->Rect(kBox.x + 1, kBox.y + 1, kBox.width - 2, kBox.height - 2, true);
 
     canvas_->FillRect(kBox.x + 2, kBox.y + 2, kBox.width - 4, 28, true);
-    canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 8, title,
-                              Note4FontZh14(), false);
-    canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 56, message,
-                              Note4FontZh14(), true);
+    canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 5, title,
+                              Note4FontZh18(), false);
+    // Body sits between the header band (ends y+30) and the box bottom:
+    // 108 - 30 = 78px; zh16 ink 16px -> line box at y+61 (ink y+63..78).
+    canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 58, message,
+                              Note4FontZh16(), true);
 
     pages_.PresentCanvas(full_refresh);
 }
@@ -434,8 +440,8 @@ bool Note4SettingsUi::RunVolumeOverlay(Note4Config* config,
         return false;
     }
 
-    constexpr Note4Rect kBox = {48, 72, 304, 152};
-    constexpr Note4Rect kRefreshRect = {48, 72, 312, 160};
+    constexpr Note4Rect kBox = {28, 72, 344, 152};
+    constexpr Note4Rect kRefreshRect = {28, 72, 350, 160};
     constexpr int64_t kIdleTimeoutUs = 1800000LL;  // 1.8s idle auto-hide
 
     const uint8_t initial_volume = config->volume;
@@ -450,10 +456,10 @@ bool Note4SettingsUi::RunVolumeOverlay(Note4Config* config,
         canvas_->Rect(kBox.x + 1, kBox.y + 1, kBox.width - 2, kBox.height - 2,
                       true);
 
-        // Inverted header strip
-        canvas_->FillRect(kBox.x + 2, kBox.y + 2, kBox.width - 4, 26, true);
-        canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 7,
-                                  "音量调节", Note4FontZh14(), false);
+        // Inverted header strip (28px band for zh18 ink)
+        canvas_->FillRect(kBox.x + 2, kBox.y + 2, kBox.width - 4, 28, true);
+        canvas_->TextUtf8Centered(kBox.x + kBox.width / 2, kBox.y + 5,
+                                  "音量调节", Note4FontZh18(), false);
 
         // Large centered percentage readout: Temp42 digits + baseline-aligned '%'
         char num_buf[8] = {};
@@ -473,7 +479,8 @@ bool Note4SettingsUi::RunVolumeOverlay(Note4Config* config,
         constexpr int kSegW = 22;
         constexpr int kSegH = 14;
         constexpr int kSegGap = 4;
-        const int bar_x = kBox.x + 24;
+        constexpr int kBarW = kSegments * kSegW + (kSegments - 1) * kSegGap;
+        const int bar_x = kBox.x + (kBox.width - kBarW) / 2;
         const int bar_y = kBox.y + 92;
         for (int i = 0; i < kSegments; ++i) {
             const int sx = bar_x + i * (kSegW + kSegGap);
@@ -486,7 +493,9 @@ bool Note4SettingsUi::RunVolumeOverlay(Note4Config* config,
         }
 
         // Key-operation hint footer inside the floating layer: 按 [↑] / [↓] 键调整音量
-        canvas_->HLine(kBox.x + 14, kBox.y + 118, kBox.width - 28, true);
+        // zh16 line box 21px; arrows (9px tall) are centred on the text ink
+        // (ink y+2..17, so arrow at y+5).
+        canvas_->HLine(kBox.x + 14, kBox.y + 116, kBox.width - 28, true);
         constexpr int kArrowW = 7;
         constexpr int kArrowH = 9;
         constexpr uint32_t kArrowUp[kArrowH] = {
@@ -495,26 +504,27 @@ bool Note4SettingsUi::RunVolumeOverlay(Note4Config* config,
         constexpr uint32_t kArrowDown[kArrowH] = {
             0x08, 0x08, 0x08, 0x08, 0x08, 0x7F, 0x3E, 0x1C, 0x08,
         };
-        const int w_prefix = canvas_->MeasureUtf8("按 ", Note4FontZh12());
-        const int w_sep = canvas_->MeasureUtf8(" / ", Note4FontZh12());
+        const int w_prefix = canvas_->MeasureUtf8("按 ", Note4FontZh16());
+        const int w_sep = canvas_->MeasureUtf8(" / ", Note4FontZh16());
         const int w_suffix =
-            canvas_->MeasureUtf8(" 键调整音量", Note4FontZh12());
+            canvas_->MeasureUtf8(" 键调整音量", Note4FontZh16());
         const int total_hint_w =
             w_prefix + kArrowW + w_sep + kArrowW + w_suffix;
         int cur_x = kBox.x + (kBox.width - total_hint_w) / 2;
-        const int hint_y = kBox.y + 127;
+        const int hint_y = kBox.y + 122;
+        const int arrow_dy = (Note4FontZh16().line_height - kArrowH) / 2 + 1;
 
-        canvas_->TextUtf8(cur_x, hint_y, "按 ", Note4FontZh12(), true);
+        canvas_->TextUtf8(cur_x, hint_y, "按 ", Note4FontZh16(), true);
         cur_x += w_prefix;
-        canvas_->DrawMask32(cur_x, hint_y + 3, kArrowW, kArrowH, kArrowUp,
+        canvas_->DrawMask32(cur_x, hint_y + arrow_dy, kArrowW, kArrowH, kArrowUp,
                             true);
         cur_x += kArrowW;
-        canvas_->TextUtf8(cur_x, hint_y, " / ", Note4FontZh12(), true);
+        canvas_->TextUtf8(cur_x, hint_y, " / ", Note4FontZh16(), true);
         cur_x += w_sep;
-        canvas_->DrawMask32(cur_x, hint_y + 3, kArrowW, kArrowH, kArrowDown,
+        canvas_->DrawMask32(cur_x, hint_y + arrow_dy, kArrowW, kArrowH, kArrowDown,
                             true);
         cur_x += kArrowW;
-        canvas_->TextUtf8(cur_x, hint_y, " 键调整音量", Note4FontZh12(), true);
+        canvas_->TextUtf8(cur_x, hint_y, " 键调整音量", Note4FontZh16(), true);
     };
 
     draw_overlay(config->volume);
@@ -902,14 +912,16 @@ bool Note4SettingsUi::RunAboutScreen(const Note4Config& config,
     sb.left_label = "设置 › 关于";
     Note4StatusBar::Render(*canvas_, sb);
 
-    // Header title (use Zh14 for firmware_version so 'v' glyph renders cleanly)
-    canvas_->TextUtf8(16, 38, info.app_name, Note4FontZh14(), true);
-    canvas_->TextUtf8Right(384, 38, info.firmware_version, Note4FontZh14(),
+    // Header title (zh18 ink y+2..20 -> 40..57; rule at 64)
+    canvas_->TextUtf8(16, 38, info.app_name, Note4FontZh18(), true);
+    canvas_->TextUtf8Right(384, 38, info.firmware_version, Note4FontZh18(),
                            true);
-    canvas_->HLine(16, 58, 368, true);
+    canvas_->HLine(16, 64, 368, true);
 
+    // Single space after ESP32-S3: the zh16 value is 277px wide and the key
+    // column starts at x=18, so every spare pixel keeps the row readable.
     char hw_buf[48] = {};
-    std::snprintf(hw_buf, sizeof(hw_buf), "ESP32-S3  (%uMB Flash / %uMB PSRAM)",
+    std::snprintf(hw_buf, sizeof(hw_buf), "ESP32-S3 (%uMB Flash / %uMB PSRAM)",
                   static_cast<unsigned>(info.flash_mb),
                   static_cast<unsigned>(info.psram_mb));
 
@@ -938,18 +950,20 @@ bool Note4SettingsUi::RunAboutScreen(const Note4Config& config,
         {"当前城市", config.location_name[0] != '\0' ? config.location_name : "广州越秀"},
     };
 
+    // 7 rows, 27px pitch (zh16 box 21 + 6), ink y+2..17; the dashed rule sits
+    // midway between consecutive ink bands (y+23).
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
-        const int y = 68 + static_cast<int>(i) * 28;
-        canvas_->TextUtf8(18, y, rows[i].k, Note4FontZh12(), true);
-        canvas_->TextUtf8Right(382, y, rows[i].v, Note4FontZh12(), true);
+        const int y = 72 + static_cast<int>(i) * 27;
+        canvas_->TextUtf8(18, y, rows[i].k, Note4FontZh16(), true);
+        canvas_->TextUtf8Right(382, y, rows[i].v, Note4FontZh16(), true);
         if (i + 1 < sizeof(rows) / sizeof(rows[0])) {
-            canvas_->DashedHLine(18, y + 20, 364, 2, 3, true);
+            canvas_->DashedHLine(18, y + 23, 364, 2, 3, true);
         }
     }
 
     canvas_->HLine(0, kFooterTop, Note4Canvas::kWidth, true);
-    canvas_->TextUtf8Centered(Note4Canvas::kWidth / 2, kFooterTop + 6,
-                              "长按上键: 返回设置", Note4FontZh12(), true);
+    canvas_->TextUtf8Centered(Note4Canvas::kWidth / 2, kFooterTop + 4,
+                              "长按上键: 返回设置", Note4FontZh16(), true);
 
     PushFull();
 

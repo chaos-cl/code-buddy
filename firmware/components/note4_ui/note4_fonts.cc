@@ -5,9 +5,13 @@
 #include "note4_font_temp42.h"
 #include "note4_font_zh12.h"
 #include "note4_font_zh14.h"
+#include "note4_font_zh16.h"
+#include "note4_font_zh18.h"
 
 const Note4BitmapFont& Note4FontClock62() { return note4_font_clock62::kFont; }
 const Note4BitmapFont& Note4FontTemp42() { return note4_font_temp42::kFont; }
 const Note4BitmapFont& Note4FontNum15() { return note4_font_num15::kFont; }
 const Note4BitmapFont& Note4FontZh12() { return note4_font_zh12::kFont; }
 const Note4BitmapFont& Note4FontZh14() { return note4_font_zh14::kFont; }
+const Note4BitmapFont& Note4FontZh16() { return note4_font_zh16::kFont; }
+const Note4BitmapFont& Note4FontZh18() { return note4_font_zh18::kFont; }

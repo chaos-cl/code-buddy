@@ -1,7 +1,7 @@
 {
   "id": "desktop1_weather",
   "name": "天气看板",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Zectrix NOTE4",
   "api_version": 1,
   "data_sources": [
@@ -52,7 +52,7 @@
       "op": "cond_if",
       "var": "time.is_12h",
       "children": [
-        { "op": "pill", "right_x": 194, "y": 12, "text": "{{time.ampm}}", "font": "zh12", "filled": false }
+        { "op": "pill", "right_x": 194, "y": 9, "text": "{{time.ampm}}", "font": "zh16", "filled": false }
       ]
     },
     {
@@ -62,59 +62,67 @@
         {
           "op": "text",
           "x": 14,
-          "y": 102,
-          "text": "{{time.month}}月{{time.day}}日 {{time.weekday}} · {{time.lunar}}",
-          "fallback_text": "{{time.month}}月{{time.day}}日 {{time.weekday}} · {{time.lunar_short}}",
+          "y": 94,
+          "text": "{{time.month}}月{{time.day}}日 {{time.weekday}}",
+          "font": "zh16"
+        },
+        {
+          "op": "text",
+          "x": 14,
+          "y": 117,
+          "text": "{{time.lunar}}",
           "max_w": 184,
-          "font": "zh12"
+          "fallback_text": "{{time.lunar_short}}",
+          "font": "zh16"
         }
       ],
       "else_children": [
         {
           "op": "text",
           "x": 14,
-          "y": 102,
+          "y": 104,
           "text": "{{time.year}}年{{time.month}}月{{time.day}}日  {{time.weekday}}",
-          "font": "zh12"
+          "max_w": 184,
+          "font": "zh16"
         }
       ]
     },
 
     { "op": "icon", "x": 216, "y": 13, "name": "pin12" },
-    { "op": "text", "x": 231, "y": 10, "text": "{{config.location}}", "font": "zh14" },
-    { "op": "text", "x": 388, "y": 12, "text": "{{weather.label}}", "font": "zh12", "align": "right" },
+    { "op": "text", "x": 231, "y": 9, "text": "{{config.location}}", "font": "zh16", "max_w": 104, "truncate": true },
+    { "op": "text", "x": 388, "y": 10, "text": "{{weather.label}}", "font": "zh16", "align": "right" },
 
     { "op": "weather_icon", "x": 216, "y": 38, "size": 48, "wmo_var": "weather.wmo" },
     { "op": "temp_hero", "right_x": 388, "y": 43, "temp_var": "weather.temp" },
 
     { "op": "dashed_hline", "x": 216, "y": 106, "w": 172, "dash": 2, "gap": 2 },
-    { "op": "icon", "x": 216, "y": 117, "name": "drop12" },
-    { "op": "text", "x": 230, "y": 116, "text": "湿度 {{weather.humidity}}%", "font": "zh12" },
-    { "op": "aqi_badge", "right_x": 388, "y": 116, "aqi_var": "weather.aqi", "level_var": "weather.aqi_level", "valid_var": "weather.aqi_valid" },
+    { "op": "icon", "x": 216, "y": 119, "name": "drop12" },
+    { "op": "text", "x": 230, "y": 115, "text": "{{weather.humidity}}%", "font": "zh16" },
+    { "op": "aqi_badge", "right_x": 388, "y": 115, "aqi_var": "weather.aqi", "level_var": "weather.aqi_level", "valid_var": "weather.aqi_valid", "font": "zh16" },
 
-    { "op": "dashed_vline", "x": 133, "y": 156, "h": 62, "dash": 2, "gap": 2 },
-    { "op": "dashed_vline", "x": 267, "y": 156, "h": 62, "dash": 2, "gap": 2 },
+    { "op": "dashed_vline", "x": 133, "y": 152, "h": 70, "dash": 2, "gap": 2 },
+    { "op": "dashed_vline", "x": 267, "y": 152, "h": 70, "dash": 2, "gap": 2 },
 
-    { "op": "text", "x": 66, "y": 153, "text": "{{forecast.0.label}} {{forecast.0.date}}", "font": "zh12", "align": "center" },
-    { "op": "weather_pair", "cx": 66, "y": 173, "wmo_var": "forecast.0.wmo", "label_var": "forecast.0.short" },
-    { "op": "text", "x": 66, "y": 203, "text": "{{forecast.0.min}}° ~ {{forecast.0.max}}°", "font": "num15", "align": "center" },
+    { "op": "text", "x": 66, "y": 150, "text": "{{forecast.0.label}} {{forecast.0.date}}", "font": "zh16", "align": "center" },
+    { "op": "weather_pair", "cx": 66, "y": 173, "wmo_var": "forecast.0.wmo", "label_var": "forecast.0.short", "font": "zh16" },
+    { "op": "text", "x": 66, "y": 204, "text": "{{forecast.0.min}}° ~ {{forecast.0.max}}°", "font": "num15", "align": "center" },
 
-    { "op": "text", "x": 200, "y": 153, "text": "{{forecast.1.label}} {{forecast.1.date}}", "font": "zh12", "align": "center" },
-    { "op": "weather_pair", "cx": 200, "y": 173, "wmo_var": "forecast.1.wmo", "label_var": "forecast.1.short" },
-    { "op": "text", "x": 200, "y": 203, "text": "{{forecast.1.min}}° ~ {{forecast.1.max}}°", "font": "num15", "align": "center" },
+    { "op": "text", "x": 200, "y": 150, "text": "{{forecast.1.label}} {{forecast.1.date}}", "font": "zh16", "align": "center" },
+    { "op": "weather_pair", "cx": 200, "y": 173, "wmo_var": "forecast.1.wmo", "label_var": "forecast.1.short", "font": "zh16" },
+    { "op": "text", "x": 200, "y": 204, "text": "{{forecast.1.min}}° ~ {{forecast.1.max}}°", "font": "num15", "align": "center" },
 
-    { "op": "text", "x": 333, "y": 153, "text": "{{forecast.2.label}} {{forecast.2.date}}", "font": "zh12", "align": "center" },
-    { "op": "weather_pair", "cx": 333, "y": 173, "wmo_var": "forecast.2.wmo", "label_var": "forecast.2.short" },
-    { "op": "text", "x": 333, "y": 203, "text": "{{forecast.2.min}}° ~ {{forecast.2.max}}°", "font": "num15", "align": "center" },
+    { "op": "text", "x": 333, "y": 150, "text": "{{forecast.2.label}} {{forecast.2.date}}", "font": "zh16", "align": "center" },
+    { "op": "weather_pair", "cx": 333, "y": 173, "wmo_var": "forecast.2.wmo", "label_var": "forecast.2.short", "font": "zh16" },
+    { "op": "text", "x": 333, "y": 204, "text": "{{forecast.2.min}}° ~ {{forecast.2.max}}°", "font": "num15", "align": "center" },
 
     {
       "op": "text",
       "x": 200,
-      "y": 242,
+      "y": 245,
       "text": "{{quote.formatted}}",
-      "font": "zh14",
-      "fallback_font": "zh12",
-      "max_w": 378,
+      "font": "zh18",
+      "fallback_font": "zh16",
+      "max_w": 392,
       "align": "center"
     }
   ]

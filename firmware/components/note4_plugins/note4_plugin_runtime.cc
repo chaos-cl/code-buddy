@@ -1096,6 +1096,8 @@ const Note4BitmapFont& Note4DesktopPlugin::ResolveFont(
     if (std::strcmp(font_name, "temp42") == 0) return Note4FontTemp42();
     if (std::strcmp(font_name, "num15") == 0) return Note4FontNum15();
     if (std::strcmp(font_name, "zh14") == 0) return Note4FontZh14();
+    if (std::strcmp(font_name, "zh16") == 0) return Note4FontZh16();
+    if (std::strcmp(font_name, "zh18") == 0) return Note4FontZh18();
     return Note4FontZh12();
 }
 
@@ -1308,10 +1310,11 @@ void Note4DesktopPlugin::ExecuteDrawOp(
     } else if (std::strcmp(op, "aqi_badge") == 0) {
         const int rx = ox + JsonInt(node, "right_x", 388);
         const int y = oy + JsonInt(node, "y", 116);
+        const Note4BitmapFont& font = ResolveFont(JsonStr(node, "font", "zh12"));
         auto v_it = vars.find(JsonStr(node, "valid_var", "weather.aqi_valid"));
         const bool valid = (v_it == vars.end()) || IsTruthy(v_it->second);
         if (!valid) {
-            canvas.TextUtf8Right(rx, y, "AQI --", Note4FontZh12(), true);
+            canvas.TextUtf8Right(rx, y, "AQI --", font, true);
             return;
         }
         auto a_it = vars.find(JsonStr(node, "aqi_var", "weather.aqi"));
@@ -1319,31 +1322,36 @@ void Note4DesktopPlugin::ExecuteDrawOp(
         const std::string aqi = (a_it != vars.end()) ? a_it->second : "--";
         const std::string lvl = (l_it != vars.end()) ? l_it->second : "优";
 
-        const int tag_w = canvas.MeasureUtf8(lvl.c_str(), Note4FontZh12());
+        const int tag_w = canvas.MeasureUtf8(lvl.c_str(), font);
         const int badge_w = tag_w + 8;
         const int badge_x = rx - badge_w;
-        canvas.FillRoundRect(badge_x, y - 1, badge_w, 16, 3, true);
-        canvas.TextUtf8(badge_x + 4, y, lvl.c_str(), Note4FontZh12(), false);
-        const std::string aqi_str = "AQI " + aqi;
-        canvas.TextUtf8Right(badge_x - 4, y, aqi_str.c_str(), Note4FontZh12(),
+        canvas.FillRoundRect(badge_x, y - 1, badge_w, font.line_height + 2, 3,
                              true);
+        canvas.TextUtf8(badge_x + 4, y, lvl.c_str(), font, false);
+        const std::string aqi_str = "AQI " + aqi;
+        canvas.TextUtf8Right(badge_x - 4, y, aqi_str.c_str(), font, true);
     } else if (std::strcmp(op, "weather_pair") == 0) {
         const int cx = ox + JsonInt(node, "cx", 66);
         const int y = oy + JsonInt(node, "y", 173);
+        const Note4BitmapFont& font = ResolveFont(JsonStr(node, "font", "zh12"));
         auto w_it = vars.find(JsonStr(node, "wmo_var", "forecast.0.wmo"));
         auto l_it = vars.find(JsonStr(node, "label_var", "forecast.0.short"));
         const int wmo = (w_it != vars.end()) ? std::atoi(w_it->second.c_str()) : 0;
         const std::string lbl =
             (l_it != vars.end()) ? l_it->second : WmoToShortLabelZh(wmo);
         const WeatherIconId icon = WmoToIcon(wmo);
-        const int lbl_w = canvas.MeasureUtf8(lbl.c_str(), Note4FontZh12());
+        const int lbl_w = canvas.MeasureUtf8(lbl.c_str(), font);
         const int pair_w = note4_weather_icons::kSize24 + 5 + lbl_w;
         const int px = cx - pair_w / 2;
         canvas.DrawBitmap1bpp(
             px, y, note4_weather_icons::kSize24, note4_weather_icons::kSize24,
             note4_weather_icons::kIcons24[static_cast<size_t>(icon)], true);
-        canvas.TextUtf8(px + note4_weather_icons::kSize24 + 5, y + 5,
-                        lbl.c_str(), Note4FontZh12(), true);
+        // Centre the label's line box on the 24px icon; clamped at 0 so the
+        // default zh12 font keeps its original y+5 offset.
+        const int lbl_dy = std::max(0, (note4_weather_icons::kSize24 -
+                                        font.line_height) / 2);
+        canvas.TextUtf8(px + note4_weather_icons::kSize24 + 5, y + lbl_dy,
+                        lbl.c_str(), font, true);
     } else if (std::strcmp(op, "progress_bar") == 0) {
         const int x = ox + JsonInt(node, "x");
         const int y = oy + JsonInt(node, "y");

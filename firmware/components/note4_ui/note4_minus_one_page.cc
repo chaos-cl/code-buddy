@@ -10,8 +10,10 @@
 namespace {
 
 constexpr int kFooterTop = 274;
-constexpr int kMaxVisualLines = 14;
-constexpr int kStreamLineStep = 15;
+// zh16 line box is 21px. Stream text starts at rect.y+28 (=56) and must stop
+// above kFooterTop (274): (274 - 56) / 21 = 10 lines.
+constexpr int kMaxVisualLines = 10;
+constexpr int kStreamLineStep = 21;
 constexpr int kStreamMaxWidth = 376;
 
 // Wrap a single UTF-8 string into visual lines fitting within max_width pixels
@@ -84,8 +86,9 @@ void Note4MinusOnePage::DrawMetricBar(Note4Canvas& canvas, int y,
     constexpr int kBarW = kRight - kLeft;
     constexpr int kBarH = 14;
 
-    // Row header: title on left, detail + bold % on right
-    canvas.TextUtf8(kLeft, y, title, Note4FontZh14(), true);
+    // Row header: title on left, detail + bold % on right. Ink centres: zh18
+    // title y+2..19, zh16 detail y+1+2..17, num15 y+3+2..12 all land on y+10.
+    canvas.TextUtf8(kLeft, y, title, Note4FontZh18(), true);
 
     char pct_buf[12] = {};
     if (valid) {
@@ -95,15 +98,15 @@ void Note4MinusOnePage::DrawMetricBar(Note4Canvas& canvas, int y,
         std::snprintf(pct_buf, sizeof(pct_buf), "--%%");
     }
     const int pct_w = canvas.MeasureUtf8(pct_buf, Note4FontNum15());
-    canvas.TextUtf8Right(kRight, y + 1, pct_buf, Note4FontNum15(), true);
+    canvas.TextUtf8Right(kRight, y + 3, pct_buf, Note4FontNum15(), true);
 
     if (detail != nullptr && detail[0] != '\0') {
-        canvas.TextUtf8Right(kRight - pct_w - 10, y + 2, detail,
-                             Note4FontZh12(), true);
+        canvas.TextUtf8Right(kRight - pct_w - 10, y + 1, detail,
+                             Note4FontZh16(), true);
     }
 
     // Crisp horizontal bar gauge with 2px inner padding and subtle quarter ticks
-    const int bar_y = y + 21;
+    const int bar_y = y + 27;
     canvas.RoundRect(kLeft, bar_y, kBarW, kBarH, 3, true);
 
     const int inner_x = kLeft + 2;
@@ -133,14 +136,14 @@ void Note4MinusOnePage::DrawMetricBar(Note4Canvas& canvas, int y,
 
 void Note4MinusOnePage::RenderMonitorMode(Note4Canvas& canvas,
                                           const Note4Rect& rect) {
-    // Sub-header
-    canvas.TextUtf8(16, rect.y + 8, "系统状态监控", Note4FontZh14(), true);
-    canvas.TextUtf8Right(384, rect.y + 10, "实时终端空闲 · 5s 刷新",
-                         Note4FontZh12(), true);
-    canvas.HLine(16, rect.y + 29, 368, true);
+    // Sub-header: zh18 title ink y+2..19, zh16 subtitle ink y+1+2..18.
+    canvas.TextUtf8(16, rect.y + 6, "系统状态监控", Note4FontZh18(), true);
+    canvas.TextUtf8Right(384, rect.y + 7, "实时终端空闲 · 5s 刷新",
+                         Note4FontZh16(), true);
+    canvas.HLine(16, rect.y + 31, 368, true);
 
     // 1. CPU
-    DrawMetricBar(canvas, rect.y + 39, "CPU 占用", "ESP32-S3 双核",
+    DrawMetricBar(canvas, rect.y + 42, "CPU 占用", "ESP32-S3 双核",
                   metrics_.cpu_percent, true);
 
     // 2. Memory (Internal SRAM)
@@ -148,7 +151,7 @@ void Note4MinusOnePage::RenderMonitorMode(Note4Canvas& canvas,
     std::snprintf(ram_detail, sizeof(ram_detail), "%lu / %lu KB",
                   static_cast<unsigned long>(metrics_.ram_used_kb),
                   static_cast<unsigned long>(metrics_.ram_total_kb));
-    DrawMetricBar(canvas, rect.y + 86, "内存占用", ram_detail,
+    DrawMetricBar(canvas, rect.y + 92, "内存占用", ram_detail,
                   metrics_.ram_percent, true);
 
     // 3. Disk (Flash storage)
@@ -156,7 +159,7 @@ void Note4MinusOnePage::RenderMonitorMode(Note4Canvas& canvas,
     std::snprintf(disk_detail, sizeof(disk_detail), "%.1f / %.1f MB",
                   static_cast<double>(metrics_.disk_used_kb) / 1024.0,
                   static_cast<double>(metrics_.disk_total_kb) / 1024.0);
-    DrawMetricBar(canvas, rect.y + 133, "磁盘占用", disk_detail,
+    DrawMetricBar(canvas, rect.y + 142, "磁盘占用", disk_detail,
                   metrics_.disk_percent, true);
 
     // 4. Battery
@@ -171,14 +174,14 @@ void Note4MinusOnePage::RenderMonitorMode(Note4Canvas& canvas,
     } else {
         std::snprintf(bat_detail, sizeof(bat_detail), "未检测到电池");
     }
-    DrawMetricBar(canvas, rect.y + 180, "电池情况", bat_detail,
+    DrawMetricBar(canvas, rect.y + 192, "电池情况", bat_detail,
                   metrics_.battery_percent, metrics_.battery_valid);
 
-    // Footer hint
+    // Footer hint (band 274..300; zh16 ink y+4+2..21 = 280..297)
     canvas.HLine(0, kFooterTop, Note4Canvas::kWidth, true);
-    canvas.TextUtf8Centered(Note4Canvas::kWidth / 2, kFooterTop + 6,
+    canvas.TextUtf8Centered(Note4Canvas::kWidth / 2, kFooterTop + 4,
                             "等待 CLI 文本流输入   长按下键: 返回桌面 1",
-                            Note4FontZh12(), true);
+                            Note4FontZh16(), true);
 }
 
 void Note4MinusOnePage::RenderStreamMode(Note4Canvas& canvas,
@@ -189,23 +192,23 @@ void Note4MinusOnePage::RenderStreamMode(Note4Canvas& canvas,
     stream_->GetTailLines(kMaxVisualLines * 2, &raw_lines, &source,
                           &total_lines);
 
-    // Inverted terminal header strip
-    canvas.FillRect(0, rect.y, Note4Canvas::kWidth, 22, true);
+    // Inverted terminal header strip: zh16 line box 21px inside a 25px band.
+    canvas.FillRect(0, rect.y, Note4Canvas::kWidth, 25, true);
     char hdr_left[64] = {};
     std::snprintf(hdr_left, sizeof(hdr_left), ">_ %s",
                   source.empty() ? "CLI STREAM" : source.c_str());
-    canvas.TextUtf8(12, rect.y + 4, hdr_left, Note4FontZh12(), false);
+    canvas.TextUtf8(12, rect.y + 2, hdr_left, Note4FontZh16(), false);
 
     char hdr_right[32] = {};
     std::snprintf(hdr_right, sizeof(hdr_right), "共 %u 行",
                   static_cast<unsigned>(total_lines));
-    canvas.TextUtf8Right(388, rect.y + 4, hdr_right, Note4FontZh12(), false);
+    canvas.TextUtf8Right(388, rect.y + 2, hdr_right, Note4FontZh16(), false);
 
     // Wrap raw lines to pixel width and render latest kMaxVisualLines lines
     std::vector<std::string> wrapped;
     wrapped.reserve(raw_lines.size() + 8);
     for (const std::string& line : raw_lines) {
-        WrapUtf8Line(canvas, line, Note4FontZh12(), kStreamMaxWidth, &wrapped);
+        WrapUtf8Line(canvas, line, Note4FontZh16(), kStreamMaxWidth, &wrapped);
     }
 
     const size_t start =
@@ -214,13 +217,13 @@ void Note4MinusOnePage::RenderStreamMode(Note4Canvas& canvas,
             : 0;
     int y = rect.y + 28;
     for (size_t i = start; i < wrapped.size(); ++i) {
-        canvas.TextUtf8(12, y, wrapped[i].c_str(), Note4FontZh12(), true);
+        canvas.TextUtf8(12, y, wrapped[i].c_str(), Note4FontZh16(), true);
         y += kStreamLineStep;
     }
 
     // Footer hint
     canvas.HLine(0, kFooterTop, Note4Canvas::kWidth, true);
-    canvas.TextUtf8Centered(Note4Canvas::kWidth / 2, kFooterTop + 6,
+    canvas.TextUtf8Centered(Note4Canvas::kWidth / 2, kFooterTop + 4,
                             "OK: 清空流并返回监控   长按下键: 返回桌面 1",
-                            Note4FontZh12(), true);
+                            Note4FontZh16(), true);
 }

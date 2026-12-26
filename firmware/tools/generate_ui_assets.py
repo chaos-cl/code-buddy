@@ -1,9 +1,21 @@
 #!/usr/bin/env python3
-"""Generate crisp 1bpp fonts and monochrome weather icons for Zectrix NOTE4 firmware."""
+"""Generate crisp 1bpp fonts and monochrome weather icons for Zectrix NOTE4 firmware.
+
+Chinese UI fonts (zh16/zh18) are rasterized with FreeType's "light" auto-hinting
+and a low coverage threshold, which keeps stems continuous and counters open on
+the 1bpp grid instead of thresholding Pillow's unhinted rendering at 50%.
+Latin/display fonts keep the Pillow path.
+
+Font locations are overridable via environment variables so the script runs on
+Linux/macOS/Windows; the CJK face must be a SIL OFL 1.1 licensed one
+(Noto Sans SC / 思源黑体) so the derived bitmaps can be redistributed.
+"""
 
 import math
 import os
 from pathlib import Path
+
+import freetype
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -11,9 +23,35 @@ UI_DIR = ROOT / "components" / "note4_ui"
 FONT_DIR = UI_DIR / "font"
 FONT_DIR.mkdir(parents=True, exist_ok=True)
 
-DIN_BOLD = "/System/Library/Fonts/Supplemental/DIN Alternate Bold.ttf"
+# macOS-only; only needed to regenerate the DIN numeric fonts.
+DIN_BOLD = os.environ.get("NOTE4_DIN_BOLD", "/System/Library/Fonts/Supplemental/DIN Alternate Bold.ttf")
 HEITI_SC = "/System/Library/Fonts/STHeiti Medium.ttc"
 HIRAGINO = "/System/Library/Fonts/Hiragino Sans GB.ttc"
+
+# Open-licensed CJK face for the UI fonts: Noto Sans SC (SIL OFL 1.1).
+# Override with NOTE4_CJK_FONT if it lives elsewhere.
+_CJK_CANDIDATES = [
+    os.environ.get("NOTE4_CJK_FONT"),
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf",
+    "C:/Windows/Fonts/NotoSansSC-VF.ttf",
+]
+CJK_FONT = next((p for p in _CJK_CANDIDATES if p and Path(p).exists()), None)
+
+# Coverage (0-255) above which a pixel is ink. Deliberately low: see rasterize_glyph_cjk.
+CJK_THRESHOLD = int(os.environ.get("NOTE4_CJK_THRESHOLD", "80"))
+
+# Design weight applied to the font's wght axis (ignored by static faces). At the
+# regular weight LIGHT hinting snaps horizontal stems to exactly 1px, which an
+# e-paper panel renders visibly faded between two white rows (broken-looking
+# strokes): at 16px, 13% of all ink pixels are such isolated 1px runs. Bolder
+# weights snap the stems to 2px. The weight is per size because a stem grows by
+# the same number of pixels while the glyph box does not: at 16px wght 500 is
+# the heaviest that keeps 量/器/警/赢 legible (550 fills the counters of 量),
+# while 18px still has open counters at 550.
+CJK_WEIGHTS = {16: int(os.environ.get("NOTE4_CJK_WEIGHT_16", "500")),
+               18: int(os.environ.get("NOTE4_CJK_WEIGHT_18", "550"))}
 
 
 def collect_zh_codepoints():
@@ -98,6 +136,46 @@ def rasterize_glyph(font, ch, canvas_w, canvas_h, baseline_y, threshold):
     return (w, h, x_off, y_off, max(adv, w + max(0, x_off)), bytes(data))
 
 
+def rasterize_glyph_cjk(face, ch, baseline_y, threshold):
+    """Rasterize one CJK glyph for the 1bpp panel: FreeType "light" hinting + low threshold.
+
+    FT_LOAD_TARGET_LIGHT snaps horizontal stems/edges to the pixel grid and
+    leaves vertical stems at their outlines' width, then the anti-aliased
+    coverage is thresholded. That combination is what keeps 16-18 px CJK
+    readable on a 1bpp grid: stems stay continuous, and the vertical strokes
+    are not inflated, so counters (the insides of 月, 雨, 里, 车...) stay open.
+    Both alternatives were tried on the densest UI glyphs and rejected:
+      - FT_LOAD_TARGET_NORMAL (the default auto-hinter) fills the counters of
+        dense glyphs at low thresholds and shatters strokes at high ones.
+      - FT_LOAD_TARGET_MONO leaves 1px holes inside stems.
+    A *low* threshold (well under 128) is required with LIGHT so partial
+    coverage on a stem still registers as ink; see CJK_THRESHOLD.
+
+    `baseline_y` is the baseline position inside the line box; every glyph in a
+    font shares it so mixed CJK/Latin text sits on one baseline.
+    """
+    face.load_char(ch, freetype.FT_LOAD_RENDER | freetype.FT_LOAD_TARGET_LIGHT)
+    slot = face.glyph
+    adv = int(round(slot.advance.x / 64.0))
+    bmp = slot.bitmap
+    w, h, pitch = bmp.width, bmp.rows, abs(bmp.pitch)
+    if w == 0 or h == 0:
+        return (0, 0, 0, 0, max(adv, 3), b"")
+
+    buf = bytes(bmp.buffer)
+    row_bytes = (w + 7) // 8
+    data = bytearray(row_bytes * h)
+    for ry in range(h):
+        src = buf[ry * pitch: ry * pitch + pitch]
+        for rx in range(w):
+            if src[rx] >= threshold:
+                data[ry * row_bytes + (rx // 8)] |= (0x80 >> (rx & 7))
+
+    x_off = slot.bitmap_left
+    y_off = baseline_y - slot.bitmap_top
+    return (w, h, x_off, y_off, max(adv, x_off + w), bytes(data))
+
+
 def write_bitmap_font_header(path, guard, ns_name, line_height, glyphs_meta, bitmap_blob):
     with open(path, "w", encoding="utf-8") as f:
         f.write(f"// Auto-generated by firmware/tools/generate_ui_assets.py\n")
@@ -129,6 +207,29 @@ def generate_font(font_path, font_index, size, line_h, baseline_y, threshold, cp
     cw, ch = size * 2 + 8, line_h + 10
     for cp in cps:
         w, h, xo, yo, adv, data = rasterize_glyph(font, chr(cp), cw, ch, baseline_y, threshold)
+        off = len(blob)
+        blob.extend(data)
+        entries.append((cp, off, w, h, xo, yo, adv))
+    write_bitmap_font_header(out_path, guard, ns_name, line_h, entries, blob)
+    print(f"Generated {out_path.name}: {len(entries)} glyphs, {len(blob)} bitmap bytes ({(len(blob)+len(entries)*12)/1024:.1f} KB total)")
+    return entries, blob
+
+
+def generate_cjk_font(font_path, px, line_h, baseline_y, threshold, weight, cps, out_path, guard, ns_name):
+    """Generate a CJK font with FreeType. See rasterize_glyph_cjk."""
+    face = freetype.Face(font_path)
+    face.set_char_size(px * 64, 0, 72, 72)
+    if face.has_multiple_masters and weight is not None:
+        # Takes design coordinates (the library scales to 16.16 itself).
+        face.set_var_design_coords([weight])
+    blob = bytearray()
+    entries = []
+    for cp in cps:
+        w, h, xo, yo, adv, data = rasterize_glyph_cjk(face, chr(cp), baseline_y, threshold)
+        # Note4Canvas::Pixel only clamps to the canvas, not to the line box, so a
+        # glyph that pokes out of the line box would bleed into the next row.
+        if w and (yo < 0 or yo + h > line_h):
+            raise SystemExit(f"{out_path.name}: glyph U+{cp:04X} '{chr(cp)}' ({w}x{h} at x{xo:+d} y{yo:+d}) escapes the {line_h}px line box")
         off = len(blob)
         blob.extend(data)
         entries.append((cp, off, w, h, xo, yo, adv))
@@ -315,9 +416,44 @@ def write_weather_icons_header(path):
 
 
 def main():
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--only", choices=["cjk", "legacy", "icons"], action="append",
+                    help="generate only these groups (default: all that this host can build)")
+    args = ap.parse_args()
+    only = set(args.only or [])
+
     zh_cps = collect_zh_codepoints()
 
-    # 1. Hero Clock font (DIN Alternate Bold 58px): digits + colon + dash + space
+    if "cjk" in only or not only:
+        if CJK_FONT is None:
+            raise SystemExit("No CJK font found. Install Noto Sans SC (OFL 1.1) or set NOTE4_CJK_FONT=/path/to/font.ttc")
+        # UI Chinese + ASCII: "light"-hinted Noto Sans SC (OFL 1.1), wght 500/550, low threshold.
+        # Body 16px / heading 18px. 12-14px CJK cannot hold dense strokes on a
+        # 1bpp grid. Line box = ascender + 5px descender room, the measured
+        # extent of '|', 'g', 'j' and friends, so nothing bleeds into the next row.
+        generate_cjk_font(CJK_FONT, 16, 21, 16, CJK_THRESHOLD, CJK_WEIGHTS[16], zh_cps,
+                          FONT_DIR / "note4_font_zh16.h",
+                          "NOTE4_FONT_ZH16_H_", "note4_font_zh16")
+        generate_cjk_font(CJK_FONT, 18, 23, 18, CJK_THRESHOLD, CJK_WEIGHTS[18], zh_cps,
+                          FONT_DIR / "note4_font_zh18.h",
+                          "NOTE4_FONT_ZH18_H_", "note4_font_zh18")
+
+    if "legacy" in only or not only:
+        # macOS-only faces. Skip gracefully elsewhere.
+        if Path(DIN_BOLD).exists() and Path(HEITI_SC).exists():
+            _generate_legacy_fonts(zh_cps)
+        else:
+            print("Skipping DIN/STHeiti fonts (not found on this host)")
+
+    if "icons" in only or not only:
+        # Monochrome weather icons (48x48, 24x24, 12x12)
+        write_weather_icons_header(UI_DIR / "include" / "weather_icons.h")
+
+
+def _generate_legacy_fonts(zh_cps):
+    """macOS-only faces kept for upstream parity: DIN numerics + 12/14px STHeiti."""
+    # 1. Hero Clock font (DIN Alternate Bold 62px): digits + colon + dash + space
     clock_cps = sorted(ord(c) for c in " 0123456789:-")
     generate_font(DIN_BOLD, 0, 62, 56, 51, 130, clock_cps,
                   FONT_DIR / "note4_font_clock62.h",

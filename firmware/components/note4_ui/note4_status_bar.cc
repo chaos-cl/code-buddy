@@ -57,7 +57,9 @@ void Note4StatusBar::Render(Note4Canvas& canvas, const StatusBarState& state) {
         left_x += static_cast<int>(state.page_count) * 9 + 6;
     }
     if (state.left_label != nullptr && state.left_label[0] != '\0') {
-        canvas.TextUtf8(left_x, 7, state.left_label, Note4FontZh12(), true);
+        // zh16 line box is 21px; ink sits y+1..y+17. At y=4 that is 5..21,
+        // visually centred on the 15px status icons at y=6..20.
+        canvas.TextUtf8(left_x, 4, state.left_label, Note4FontZh16(), true);
     }
 
     // Right cluster (macOS menu bar order: BLE -> Wi-Fi -> 86% -> Battery).
@@ -106,19 +108,19 @@ void Note4StatusBar::Render(Note4Canvas& canvas, const StatusBarState& state) {
 
     // 6. Optional network alert pill (e.g. "网络异常") in top navigation bar.
     if (state.net_alert != nullptr && state.net_alert[0] != '\0') {
-        const int text_w = canvas.MeasureUtf8(state.net_alert, Note4FontZh12());
+        const int text_w = canvas.MeasureUtf8(state.net_alert, Note4FontZh16());
         const int pill_w = text_w + 10;
-        const int pill_h = 16;
+        const int pill_h = Note4FontZh16().line_height + 2;
         const int pill_x = cursor_right - pill_w;
-        const int pill_y = 6;
+        const int pill_y = (kHeight - pill_h) / 2;
         const int left_end =
             left_x + ((state.left_label != nullptr && state.left_label[0] != '\0')
-                          ? canvas.MeasureUtf8(state.left_label, Note4FontZh12())
+                          ? canvas.MeasureUtf8(state.left_label, Note4FontZh16())
                           : 0);
         if (pill_x >= left_end + 8) {
             canvas.FillRoundRect(pill_x, pill_y, pill_w, pill_h, 3, true);
             canvas.TextUtf8(pill_x + 5, pill_y + 1, state.net_alert,
-                            Note4FontZh12(), false);
+                            Note4FontZh16(), false);
         }
     }
 }

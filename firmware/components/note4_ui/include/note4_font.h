@@ -26,5 +26,8 @@ const Note4BitmapFont& Note4FontTemp42();
 const Note4BitmapFont& Note4FontNum15();
 const Note4BitmapFont& Note4FontZh12();
 const Note4BitmapFont& Note4FontZh14();
+// 16px body / 18px heading, light-hinted Noto Sans SC. See generate_ui_assets.py.
+const Note4BitmapFont& Note4FontZh16();
+const Note4BitmapFont& Note4FontZh18();
 
 #endif  // NOTE4_FONT_H_
