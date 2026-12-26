@@ -300,27 +300,39 @@ esp_err_t Note4PluginManager::Init() {
         }
     }
 
-    // Auto-upgrade an older built-in Desktop 2 (e.g. 1.0.0 -> 1.1.0) when
-    // flashing newer firmware onto a device that already has slot_*.n4p.
-    if (auto existing_d2 = FindById("desktop2_agent"); existing_d2 != nullptr) {
-        const std::string factory_ver = PeekPackageVersion(
-            note4_default_plugins::kDesktop2AgentN4p,
-            sizeof(note4_default_plugins::kDesktop2AgentN4p));
-        if (!factory_ver.empty() &&
-            CompareSemver(existing_d2->version(), factory_ver.c_str()) < 0) {
-            std::string err_msg;
-            esp_err_t err = ReplacePlugin(
-                existing_d2->SlotIndex(),
-                note4_default_plugins::kDesktop2AgentN4p,
-                sizeof(note4_default_plugins::kDesktop2AgentN4p), &err_msg);
-            if (err != ESP_OK) {
-#ifndef NOTE4_PLUGIN_HOST_BUILD
-                ESP_LOGW(kTag, "factory Desktop 2 auto-upgrade failed: %s",
-                         err_msg.c_str());
-#endif
-            }
+    // Auto-upgrade an older built-in desktop (e.g. 1.0.0 -> 1.1.0) when flashing
+    // newer firmware onto a device that already has slot_*.n4p. Applies to both
+    // factory desktops so a layout/font refresh ships without a manual upload.
+    auto upgrade_factory = [&](const char* id, const uint8_t* pkg, size_t len,
+                               const char* label) {
+        auto existing = FindById(id);
+        if (existing == nullptr) {
+            return;
         }
-    }
+        const std::string factory_ver = PeekPackageVersion(pkg, len);
+        if (factory_ver.empty() ||
+            CompareSemver(existing->version(), factory_ver.c_str()) >= 0) {
+            return;
+        }
+        std::string err_msg;
+        const esp_err_t err = ReplacePlugin(existing->SlotIndex(), pkg, len,
+                                            &err_msg);
+#ifndef NOTE4_PLUGIN_HOST_BUILD
+        if (err != ESP_OK) {
+            ESP_LOGW(kTag, "factory %s auto-upgrade failed: %s", label,
+                     err_msg.c_str());
+        }
+#else
+        (void)err;
+        (void)label;
+#endif
+    };
+    upgrade_factory("desktop1_weather", note4_default_plugins::kDesktop1WeatherN4p,
+                    sizeof(note4_default_plugins::kDesktop1WeatherN4p),
+                    "Desktop 1");
+    upgrade_factory("desktop2_agent", note4_default_plugins::kDesktop2AgentN4p,
+                    sizeof(note4_default_plugins::kDesktop2AgentN4p),
+                    "Desktop 2");
 
     return ESP_OK;
 }
