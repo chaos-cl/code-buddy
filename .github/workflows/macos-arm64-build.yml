@@ -12,12 +12,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: native-macos14
-            os: macos-14
-            artifact: code-buddy-macos-arm64-native
-          - label: cross-macos13
-            os: macos-13
-            artifact: code-buddy-macos-arm64-cross
+          - label: native-macos26
+            os: macos-26
+            artifact: code-buddy-macos-arm64-26
+          - label: native-macos15
+            os: macos-15
+            artifact: code-buddy-macos-arm64-15
+          - label: cross-intel15
+            os: macos-15-intel
+            artifact: code-buddy-macos-arm64-intel15
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
