@@ -19,10 +19,28 @@ jobs:
       - name: Install prebuilt osxcross toolchain (MacOSX 11.3 SDK)
         run: |
           set -euo pipefail
+          CROSS=/opt/crossosx/crossosx
           curl -fSL https://github.com/Hintay/crossosx/releases/download/v0.0.2/crossosx.tar.zst -o /tmp/crossosx.tar.zst
           sudo mkdir -p /opt/crossosx
           sudo tar --zstd -xf /tmp/crossosx.tar.zst -C /opt/crossosx
-          ls /opt/crossosx/crossosx/bin
+
+          # crossosx's cctools ld is linked against libxml2.so.2; newer Ubuntu ships libxml2.so.16
+          if ! ldconfig -p | grep -q 'libxml2\.so\.2'; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq libxml2 || true
+          fi
+          if ! ldconfig -p | grep -q 'libxml2\.so\.2'; then
+            POOL="http://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/"
+            DEB=$(curl -fsSL "$POOL" | grep -oE 'libxml2_2\.(9|12)\.[^"]*_amd64\.deb' | sort -u | tail -n1)
+            echo "Fetching fallback libxml2 deb: $DEB"
+            curl -fSL "$POOL$DEB" -o /tmp/libxml2.deb
+            mkdir -p /tmp/libxml2-ext
+            dpkg-deb -x /tmp/libxml2.deb /tmp/libxml2-ext
+            sudo cp -a /tmp/libxml2-ext/usr/lib/x86_64-linux-gnu/libxml2.so.2* "$CROSS/lib/"
+          fi
+
+          export LD_LIBRARY_PATH="$CROSS/lib:${LD_LIBRARY_PATH:-}"
+          ldd "$CROSS/bin/arm64-apple-darwin20.4-ld" || true
+          "$CROSS/bin/arm64-apple-darwin20.4-ld" --version | head -n2
 
       - name: Cross-compile macOS ARM64 release binary
         env:
