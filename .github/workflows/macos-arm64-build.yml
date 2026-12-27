@@ -42,7 +42,7 @@ jobs:
             echo "Unresolved shared libraries for crossosx ld"
             exit 1
           fi
-          "$CROSS/bin/arm64-apple-darwin20.4-ld" --version | head -n2
+          "$CROSS/bin/arm64-apple-darwin20.4-ld" -v 2>&1 || true
 
       - name: Cross-compile macOS ARM64 release binary
         env:
