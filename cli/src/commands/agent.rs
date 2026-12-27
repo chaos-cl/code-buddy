@@ -234,18 +234,30 @@ fn config_path_for(agent: AgentKind, home: &Path) -> PathBuf {
     }
 }
 
+/// Strip Windows verbatim path prefixes (`\\?\C:\...`, `\\?\UNC\server\share...`).
+/// Pure string rewriting so it is safe and identical on macOS/Linux (whose paths
+/// start with `/` and never match these prefixes).
+fn strip_windows_verbatim_prefix(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
 fn resolve_cli_bin(override_bin: Option<&str>) -> String {
     if let Some(b) = override_bin {
-        return b.trim().to_string();
+        return strip_windows_verbatim_prefix(b.trim());
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Ok(canon) = exe.canonicalize() {
-            // Strip the Windows verbatim prefix (`\\?\C:\...`): hook commands run under
-            // `cmd.exe`, which does not reliably handle verbatim paths.
-            let s = canon.to_string_lossy().to_string();
-            return s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+            // Strip the Windows verbatim prefix (`\\?\C:\...`) from canonicalized
+            // paths so hooks can launch the binary directly.
+            return strip_windows_verbatim_prefix(&canon.to_string_lossy());
         }
-        return exe.to_string_lossy().to_string();
+        return strip_windows_verbatim_prefix(&exe.to_string_lossy());
     }
     "code-buddy".to_string()
 }
@@ -285,9 +297,24 @@ fn build_emit_command(
 }
 
 fn is_our_command(v: &Value) -> bool {
-    v.get("command")
+    let shell_match = v
+        .get("command")
         .and_then(|c| c.as_str())
         .map(|s| s.contains(HOOK_MARKER))
+        .unwrap_or(false);
+    if shell_match {
+        return true;
+    }
+    // ZCode `type: "process"` entries pass argv as an array of separate JSON
+    // strings, so the shell-style substring marker is not present in raw text.
+    // Match the contiguous `agent emit --agent` triple to avoid touching
+    // unrelated third-party process hooks.
+    v.get("args")
+        .and_then(|a| a.as_array())
+        .map(|args| {
+            let items: Vec<&str> = args.iter().filter_map(|x| x.as_str()).collect();
+            items.windows(3).any(|w| w == ["agent", "emit", "--agent"])
+        })
         .unwrap_or(false)
 }
 
@@ -374,6 +401,43 @@ fn upsert_grouped_event(
                 "type": "command",
                 "command": command,
                 "timeout": timeout_sec
+            }
+        ]),
+    );
+    arr.push(Value::Object(group));
+}
+
+/// Insert a shell-free `type: "process"` hook group (launches `command` directly
+/// with an `args` argv array rather than parsing a shell command string).
+fn upsert_grouped_process_event(
+    hooks_obj: &mut Map<String, Value>,
+    event: &str,
+    matcher: Option<&str>,
+    bin: &str,
+    args: Vec<String>,
+    timeout_ms: u64,
+) {
+    let entry = hooks_obj
+        .entry(event.to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if !entry.is_array() {
+        *entry = Value::Array(Vec::new());
+    }
+    let arr = entry.as_array_mut().unwrap();
+    strip_our_hooks_from_grouped_array(arr);
+
+    let mut group = Map::new();
+    if let Some(m) = matcher {
+        group.insert("matcher".into(), Value::String(m.into()));
+    }
+    group.insert(
+        "hooks".into(),
+        json!([
+            {
+                "type": "process",
+                "command": bin,
+                "args": args,
+                "timeoutMs": timeout_ms
             }
         ]),
     );
@@ -478,9 +542,26 @@ pub fn install_zcode_hooks(path: &Path, bin: &str, host: &str, port: u16) -> Res
         ("Stop", None),
     ];
 
+    // ZCode runs `type: "process"` hooks by spawning `command` directly with the
+    // given `args` argv array (`mode: "argv"`), bypassing the shell entirely.
+    // This avoids broken verbatim paths (`\\?\...`) and shell quoting issues,
+    // needs neither `cmd`/`pwsh` (Windows) nor `bash` (macOS), and handles paths
+    // containing spaces natively on both platforms.
+    let clean_bin = strip_windows_verbatim_prefix(bin.trim());
     for (ev, matcher) in events {
-        let cmd = build_emit_command(bin, AgentKind::Zcode, ev, host, port, None);
-        upsert_grouped_event(events_map, ev, *matcher, cmd, 5);
+        let args = vec![
+            "agent".to_string(),
+            "emit".to_string(),
+            "--agent".to_string(),
+            AgentKind::Zcode.as_str().to_string(),
+            "--event".to_string(),
+            ev.to_string(),
+            "--hub-host".to_string(),
+            host.to_string(),
+            "--hub-port".to_string(),
+            port.to_string(),
+        ];
+        upsert_grouped_process_event(events_map, ev, *matcher, &clean_bin, args, 5000);
     }
 
     write_json_with_backup(path, &root)
@@ -1054,6 +1135,35 @@ pub fn remove_dsh_hooks(dsh_home: &Path) -> Result<usize> {
     Ok(removed)
 }
 
+/// Structured check for ZCode's installed code-buddy hooks, covering both the
+/// current `process` argv format and legacy shell-string entries.
+fn zcode_hooks_installed_in(root: &Value) -> bool {
+    let Some(hooks) = root.get("hooks").and_then(|h| h.as_object()) else {
+        return false;
+    };
+    let group_has_ours = |arr: &Value| {
+        arr.as_array()
+            .map(|groups| {
+                groups.iter().any(|g| {
+                    g.get("hooks")
+                        .and_then(|h| h.as_array())
+                        .map(|hs| hs.iter().any(is_our_command))
+                        .unwrap_or(false)
+                })
+            })
+            .unwrap_or(false)
+    };
+    if let Some(events) = hooks.get("events").and_then(|e| e.as_object()) {
+        if events.values().any(group_has_ours) {
+            return true;
+        }
+    }
+    hooks
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "enabled" | "timeoutMs" | "maxOutputBytes" | "events"))
+        .any(|(_, v)| group_has_ours(v))
+}
+
 fn check_installed(agent: AgentKind, path: &Path) -> bool {
     if !path.exists() {
         return false;
@@ -1070,9 +1180,14 @@ fn check_installed(agent: AgentKind, path: &Path) -> bool {
                     .map(|dir| dsh_plugin_path(dir).exists())
                     .unwrap_or(false)
         }
-        AgentKind::Codex | AgentKind::Zcode | AgentKind::Claude | AgentKind::Obf => {
+        AgentKind::Zcode => {
             raw.contains(HOOK_MARKER)
+                || serde_json::from_str::<Value>(&raw)
+                    .ok()
+                    .map(|v| zcode_hooks_installed_in(&v))
+                    .unwrap_or(false)
         }
+        AgentKind::Codex | AgentKind::Claude | AgentKind::Obf => raw.contains(HOOK_MARKER),
     }
 }
 
@@ -2652,6 +2767,7 @@ mod tests {
             r#"{"hooks":{"enabled":false,"events":{"Stop":[{"hooks":[{"type":"command","command":"echo custom"}]}]}}}"#,
         )
         .unwrap();
+        assert!(!check_installed(AgentKind::Zcode, &path));
 
         install_zcode_hooks(&path, "/usr/local/bin/code-buddy", "127.0.0.1", 17890).unwrap();
         let val: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -2659,11 +2775,139 @@ mod tests {
         assert_eq!(val["hooks"]["events"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(val["hooks"]["events"]["PermissionRequest"].as_array().unwrap().len(), 1);
         assert!(val["hooks"].get("PreToolUse").is_none());
+        assert!(check_installed(AgentKind::Zcode, &path));
+
+        let stop_hook = val["hooks"]["events"]["Stop"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["hooks"].as_array().unwrap().iter())
+            .find(|h| h["command"] == "/usr/local/bin/code-buddy")
+            .expect("our Stop process hook exists");
+        assert_eq!(stop_hook["type"], "process");
+        assert_eq!(stop_hook["command"], "/usr/local/bin/code-buddy");
+        assert_eq!(stop_hook["timeoutMs"], 5000);
+        assert!(stop_hook.get("timeout").is_none());
+        assert_eq!(
+            stop_hook["args"],
+            json!(["agent", "emit", "--agent", "zcode", "--event", "Stop",
+                   "--hub-host", "127.0.0.1", "--hub-port", "17890"])
+        );
 
         let removed = remove_zcode_hooks(&path).unwrap();
         assert_eq!(removed, 7);
         let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(after["hooks"]["events"]["Stop"].as_array().unwrap().len(), 1);
+        assert!(!check_installed(AgentKind::Zcode, &path));
+    }
+
+    #[test]
+    fn zcode_install_migrates_verbatim_and_legacy_hooks_idempotently() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        // Seed a mix of: broken verbatim legacy shell hook, manual process hook,
+        // a third-party process hook, and a legacy top-level entry.
+        fs::write(
+            &path,
+            r#"{
+                "theme": "dark",
+                "hooks": {
+                    "enabled": true,
+                    "PreToolUse": [{"hooks": [{"type": "command", "command": "\"\\\\?\\C:\\old\\code-buddy.exe\" agent emit --agent zcode --event PreToolUse"}]}],
+                    "events": {
+                        "PostToolUse": [
+                            {"matcher": ".*", "hooks": [{"type": "command", "command": "\"\\\\?\\C:\\old\\code-buddy.exe\" agent emit --agent zcode --event PostToolUse", "timeout": 5}]},
+                            {"matcher": ".*", "hooks": [{"type": "process", "command": "C:\\old\\code-buddy.exe", "args": ["agent", "emit", "--agent", "zcode", "--event", "PostToolUse"], "timeoutMs": 5000}]},
+                            {"matcher": ".*", "hooks": [{"type": "process", "command": "/usr/bin/notify-tool", "args": ["agent", "notify", "--verbose"], "timeoutMs": 3000}]}
+                        ],
+                        "Stop": [
+                            {"hooks": [{"type": "command", "command": "echo custom"}]}
+                        ]
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let win_bin = r"\\?\C:\Program Files\code-buddy\code-buddy.exe";
+        install_zcode_hooks(&path, win_bin, "127.0.0.1", 17890).unwrap();
+        // Run twice: migration + repeat install must be idempotent.
+        install_zcode_hooks(&path, win_bin, "127.0.0.1", 17890).unwrap();
+
+        let val: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(val["theme"], "dark");
+        assert!(val["hooks"].get("PreToolUse").is_none(), "legacy top-level removed");
+
+        let events = val["hooks"]["events"].as_object().unwrap();
+        assert_eq!(events.len(), 7);
+        let mut ours_total = 0;
+        for (ev, arr_val) in events {
+            let arr = arr_val.as_array().unwrap();
+            let ours: Vec<&Value> = arr
+                .iter()
+                .filter(|g| {
+                    g["hooks"].as_array().unwrap().iter().any(|h| {
+                        h["command"].as_str() == Some(r"C:\Program Files\code-buddy\code-buddy.exe")
+                    })
+                })
+                .collect();
+            assert_eq!(ours.len(), 1, "event {ev} should have exactly one of our hooks");
+            let h = &ours[0]["hooks"][0];
+            assert_eq!(h["type"], "process");
+            assert_eq!(h["timeoutMs"], 5000);
+            assert_eq!(h["args"][4], "--event");
+            assert_eq!(h["args"][5], ev.as_str(), "args carry matching event name");
+            ours_total += 1;
+        }
+        assert_eq!(ours_total, 7);
+
+        // Path never gets verbatim prefix or surrounding shell quotes.
+        for g in val["hooks"]["events"]["PostToolUse"].as_array().unwrap() {
+            for h in g["hooks"].as_array().unwrap() {
+                if h["type"] == "process" && h["command"] != "/usr/bin/notify-tool" {
+                    assert_eq!(
+                        h["command"],
+                        r"C:\Program Files\code-buddy\code-buddy.exe"
+                    );
+                    assert_eq!(
+                        h["args"],
+                        json!(["agent", "emit", "--agent", "zcode", "--event", "PostToolUse",
+                               "--hub-host", "127.0.0.1", "--hub-port", "17890"])
+                    );
+                }
+            }
+        }
+
+        // Third-party hooks and custom shell hooks are untouched.
+        let post_arr = val["hooks"]["events"]["PostToolUse"].as_array().unwrap();
+        let third_party = post_arr.iter().any(|g| {
+            g["hooks"][0]["command"] == "/usr/bin/notify-tool"
+                && g["hooks"][0]["args"] == json!(["agent", "notify", "--verbose"])
+        });
+        assert!(third_party, "third-party process hook preserved");
+        assert_eq!(val["hooks"]["events"]["Stop"][0]["hooks"][0]["command"], "echo custom");
+        assert!(check_installed(AgentKind::Zcode, &path));
+
+        // Removing strips only our process/command hooks, keeping third-party ones.
+        let removed = remove_zcode_hooks(&path).unwrap();
+        assert_eq!(removed, 7);
+        assert!(!check_installed(AgentKind::Zcode, &path));
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(after["hooks"]["events"]["Stop"][0]["hooks"][0]["command"] == "echo custom");
+        assert_eq!(
+            after["hooks"]["events"]["PostToolUse"].as_array().unwrap().len(),
+            1
+        );
+
+        // UNC verbatim paths and macOS paths normalize cleanly too.
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\nas\share\code-buddy.exe"),
+            r"\\nas\share\code-buddy.exe"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/usr/local/bin/code-buddy"),
+            "/usr/local/bin/code-buddy"
+        );
     }
 
     #[test]
