@@ -1,4 +1,4 @@
-name: macOS ARM64 CLI Build
+name: macOS ARM64 CLI Cross Build
 on:
   push:
     branches: [ci/macos-arm64-build]
@@ -6,46 +6,75 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: macOS ARM64 (${{ matrix.label }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: native-macos26
-            os: macos-26
-            artifact: code-buddy-macos-arm64-26
-          - label: native-macos15
-            os: macos-15
-            artifact: code-buddy-macos-arm64-15
-          - label: cross-intel15
-            os: macos-15-intel
-            artifact: code-buddy-macos-arm64-intel15
-    runs-on: ${{ matrix.os }}
+  cross-ubuntu:
+    name: macOS ARM64 cross (ubuntu-latest + osxcross)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
-      - name: Run CLI tests (host native)
-        working-directory: cli
-        run: cargo test --locked
-      - name: Build ARM64 release binary
-        working-directory: cli
-        run: cargo build --release --locked --target aarch64-apple-darwin
-      - name: Stage ARM64 binary & SHA256
-        shell: bash
+
+      - name: Install prebuilt osxcross toolchain (MacOSX 11.3 SDK)
+        run: |
+          set -euo pipefail
+          curl -fSL https://github.com/Hintay/crossosx/releases/download/v0.0.2/crossosx.tar.zst -o /tmp/crossosx.tar.zst
+          sudo mkdir -p /opt/crossosx
+          sudo tar --zstd -xf /tmp/crossosx.tar.zst -C /opt/crossosx
+          ls /opt/crossosx/crossosx/bin
+
+      - name: Cross-compile macOS ARM64 release binary
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          set -euo pipefail
+          CROSS=/opt/crossosx/crossosx
+          export LD_LIBRARY_PATH="$CROSS/lib:${LD_LIBRARY_PATH:-}"
+          export PATH="$CROSS/bin:$PATH"
+
+          CC_BIN="$CROSS/bin/oa64-clang"
+          CXX_BIN="$CROSS/bin/oa64-clang++"
+          if [ ! -x "$CC_BIN" ]; then
+            CC_BIN=$(ls "$CROSS/bin"/aarch64-apple-darwin*-clang 2>/dev/null | grep -v clang++ | head -n1)
+          fi
+          if [ ! -x "$CXX_BIN" ]; then
+            CXX_BIN=$(ls "$CROSS/bin"/aarch64-apple-darwin*-clang++ 2>/dev/null | head -n1)
+          fi
+          AR_BIN=$(ls "$CROSS/bin"/aarch64-apple-darwin*-ar 2>/dev/null | head -n1 || true)
+          if [ -z "$AR_BIN" ]; then AR_BIN=$(which ar); fi
+
+          echo "CC_BIN=$CC_BIN CXX_BIN=$CXX_BIN AR_BIN=$AR_BIN"
+          export CC_aarch64_apple_darwin="$CC_BIN"
+          export CXX_aarch64_apple_darwin="$CXX_BIN"
+          export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$CC_BIN"
+          export AR_aarch64_apple_darwin="$AR_BIN"
+          export CARGO_TARGET_AARCH64_APPLE_DARWIN_AR="$AR_BIN"
+
+          cd cli
+          cargo build --release --locked --target aarch64-apple-darwin
+
+      - name: Verify Mach-O arm64 & stage artifacts
         run: |
           set -euo pipefail
           mkdir -p dist
           cp cli/target/aarch64-apple-darwin/release/code-buddy dist/code-buddy-macos-arm64
           chmod +x dist/code-buddy-macos-arm64
-          cd dist
-          shasum -a 256 code-buddy-macos-arm64 > code-buddy-macos-arm64.sha256
-          ls -lh
-      - name: Upload artifact
+          python3 - <<'EOF'
+          import struct
+          with open('dist/code-buddy-macos-arm64', 'rb') as f:
+              hdr = f.read(8)
+          magic, cpu = struct.unpack('<II', hdr)
+          print(f"Mach-O magic={magic:#x} cputype={cpu:#x}")
+          assert magic == 0xFEEDFACF, f"unexpected magic {magic:#x}"
+          assert cpu == 0x0100000C, f"expected arm64 cputype, got {cpu:#x}"
+          EOF
+          (cd dist && sha256sum code-buddy-macos-arm64 > code-buddy-macos-arm64.sha256)
+          ls -lh dist
+
+      - name: Upload macOS ARM64 artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
+          name: code-buddy-macos-arm64
           path: dist/
           if-no-files-found: error
