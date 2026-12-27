@@ -26,18 +26,12 @@ jobs:
 
           # crossosx's cctools ld (built on Ubuntu 18.04) needs libxml2.so.2 and libicuuc.so.60
           if ! ldconfig -p | grep -q 'libxml2\.so\.2'; then
-            POOL="http://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/"
-            DEB=$(curl -fsSL "$POOL" | grep -oE 'libxml2_2\.9\.4\+dfsg1-6\.1ubuntu1_amd64\.deb' | head -n1)
-            echo "Fetching libxml2 deb: $DEB"
-            curl -fSL "$POOL$DEB" -o /tmp/libxml2.deb
+            curl -fSL "http://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/libxml2_2.9.4+dfsg1-6.1ubuntu1_amd64.deb" -o /tmp/libxml2.deb
             mkdir -p /tmp/libxml2-ext
             dpkg-deb -x /tmp/libxml2.deb /tmp/libxml2-ext
             sudo cp -a /tmp/libxml2-ext/usr/lib/x86_64-linux-gnu/libxml2.so.2* "$CROSS/lib/"
           fi
-          ICU_POOL="http://archive.ubuntu.com/ubuntu/pool/main/i/icu/"
-          ICU_DEB=$(curl -fsSL "$ICU_POOL" | grep -oE 'libicu60_60\.2-3ubuntu3[^"]*_amd64\.deb' | sort -u | tail -n1)
-          echo "Fetching libicu60 deb: $ICU_DEB"
-          curl -fSL "$ICU_POOL$ICU_DEB" -o /tmp/libicu60.deb
+          curl -fSL "http://archive.ubuntu.com/ubuntu/pool/main/i/icu/libicu60_60.2-3ubuntu3.2_amd64.deb" -o /tmp/libicu60.deb
           mkdir -p /tmp/libicu60-ext
           dpkg-deb -x /tmp/libicu60.deb /tmp/libicu60-ext
           sudo cp -a /tmp/libicu60-ext/usr/lib/x86_64-linux-gnu/libicu*.so.60* "$CROSS/lib/"
