@@ -34,6 +34,12 @@ const IGNORED_SESSION_TTL: Duration = Duration::from_secs(30 * 60);
 // inferred from silence. Two minutes covers a long model "thinking" gap between
 // tool calls; a tool call followed by no further activity means the turn ended.
 const OBF_IDLE_DONE_AFTER: Duration = Duration::from_secs(120);
+// Agents like ZCode have no `SessionEnd` hook installed, so closing the window
+// or killing the process can drop the final `Stop` and leave a card in `Running`
+// forever (where elapsed keeps ticking and outranks real tasks). Retire cards
+// that stay in `Running` with zero hook activity for this long; approval and
+// confirmation prompts are exempt because they legitimately wait on the user.
+const RUNNING_IDLE_DONE_AFTER: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IngestOutcome {
@@ -1378,17 +1384,26 @@ impl AgentHubState {
     pub fn prune_expired(&mut self, now: Instant) -> bool {
         let before = self.tasks.len();
         // OpenBitFun never reports turn completion (see OBF_IDLE_DONE_AFTER), so
-        // retire its silently idle cards here; the regular done TTL below then
-        // archives them exactly like a `Stop`-driven card from any other agent.
+        // retire its silently idle cards here; non-OBF cards that lost their `Stop`
+        // event (window closed / process killed) are retired after a much longer
+        // idle window. The regular done TTL below then archives them like any
+        // other `Stop`-driven card.
         for t in self.tasks.values_mut() {
-            if t.agent == AgentKind::Obf
+            let idle_for = now.saturating_duration_since(t.updated_at);
+            let obf_idle = t.agent == AgentKind::Obf
                 && t.status == TaskStatus::Running
-                && now.saturating_duration_since(t.updated_at) > OBF_IDLE_DONE_AFTER
-            {
+                && idle_for > OBF_IDLE_DONE_AFTER;
+            let stale_running = t.status == TaskStatus::Running
+                && idle_for > RUNNING_IDLE_DONE_AFTER;
+            if obf_idle || stale_running {
                 let frozen = t.elapsed_sec(now);
                 t.frozen_elapsed_sec = Some(frozen);
                 t.status = TaskStatus::Done;
-                t.detail = format!("{} · 回合已完成", t.agent.short_label());
+                t.detail = if obf_idle {
+                    format!("{} · 回合已完成", t.agent.short_label())
+                } else {
+                    format!("{} · 长时间无事件已结束", t.agent.short_label())
+                };
                 t.updated_at = now;
             }
         }
@@ -1432,7 +1447,7 @@ impl AgentHubState {
         let event = first_str(payload, &["hookEventName", "hook_event_name", "event"])
             .unwrap_or(event_hint);
 
-        let session_id = first_str(
+        let explicit_session_id = first_str(
             payload,
             &[
                 "conversationId",
@@ -1442,21 +1457,36 @@ impl AgentHubState {
                 "thread_id",
                 "threadId",
             ],
-        )
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            extract_cwd(payload)
-                .map(|p| format!("cwd:{p}"))
-                .unwrap_or_else(|| "default".to_string())
-        });
-
-        let key = format!("{}:{session_id}", agent.as_str());
-        let project_name = extract_cwd(payload)
-            .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
-            .map(|s| s.to_string());
+        );
+        let cwd = extract_cwd(payload);
+        let session_id = explicit_session_id
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                cwd.map(|p| format!("cwd:{p}"))
+                    .unwrap_or_else(|| "default".to_string())
+            });
 
         let raw_prompt = extract_raw_prompt(payload);
         let prompt_title = raw_prompt.map(|raw| compact_one_line(raw, 48));
+
+        // Callbacks with no session identifier, no workspace and no user prompt
+        // cannot belong to a real conversation card (e.g. empty/non-JSON hook
+        // stdin, or background tool invocations without session context). Tool
+        // events such as `PostToolUse` are not covered by the prompt-less guard
+        // below, so without this check they materialize a permanent `*:default`
+        // card that never receives a matching `Stop`. Genuine user prompts
+        // without session metadata remain supported.
+        if explicit_session_id.is_none() && cwd.is_none() && prompt_title.is_none() {
+            return IngestOutcome::Ignored(format!(
+                "[{}] 忽略无会话标识与上下文的回调 ({event})",
+                agent.short_label()
+            ));
+        }
+
+        let key = format!("{}:{session_id}", agent.as_str());
+        let project_name = cwd
+            .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+            .map(|s| s.to_string());
 
         // 0. Claude Code / Desktop subagent hooks carry `agent_id` while sharing the main
         //    conversation's `session_id`. Ignore them without poisoning `ignored_sessions`.
@@ -1909,6 +1939,11 @@ fn is_question_tool(name: &str) -> bool {
         || lower == "request_user_input"
         || lower.starts_with("ask_user")
         || lower == "askuserquestion"
+}
+
+fn parse_hook_object_body(body: &[u8]) -> Option<Value> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    value.is_object().then_some(value)
 }
 
 fn first_str<'a>(val: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -2477,40 +2512,46 @@ async fn handle_http_or_ws(
     } else if method == "POST" && path.starts_with("/hook/") {
         let agent_slug = path.trim_start_matches("/hook/");
         if let Some(agent) = AgentKind::from_str_loose(agent_slug) {
-            let event_hint = parse_query_param(query, "event").unwrap_or_default();
-            let parsed: Value = serde_json::from_slice(body_slice).unwrap_or_else(|_| json!({}));
-            let outcome = {
-                let mut st = state.lock().await;
-                match st.ingest_hook(agent, &event_hint, &parsed) {
-                    IngestOutcome::Updated(s) => {
-                        let p = st.build_device_payload(&plugin_id, slot, ttl_sec, true);
-                        Ok((s, p))
+            if let Some(parsed) = parse_hook_object_body(body_slice) {
+                let event_hint = parse_query_param(query, "event").unwrap_or_default();
+                let outcome = {
+                    let mut st = state.lock().await;
+                    match st.ingest_hook(agent, &event_hint, &parsed) {
+                        IngestOutcome::Updated(s) => {
+                            let p = st.build_device_payload(&plugin_id, slot, ttl_sec, true);
+                            Ok((s, p))
+                        }
+                        IngestOutcome::Ignored(reason) => Err(reason),
                     }
-                    IngestOutcome::Ignored(reason) => Err(reason),
+                };
+                let ts = Local::now().format("%H:%M:%S");
+                match outcome {
+                    Ok((summary, payload)) => {
+                        println!(
+                            "{} {} {}",
+                            format!("[{ts}]").dimmed(),
+                            "HOOK".green().bold(),
+                            summary
+                        );
+                        let _ = ws_tx.send(payload.to_string());
+                        notify.notify_one();
+                    }
+                    Err(reason) => {
+                        println!(
+                            "{} {} {}",
+                            format!("[{ts}]").dimmed(),
+                            "SKIP".dimmed(),
+                            reason.dimmed()
+                        );
+                    }
                 }
-            };
-            let ts = Local::now().format("%H:%M:%S");
-            match outcome {
-                Ok((summary, payload)) => {
-                    println!(
-                        "{} {} {}",
-                        format!("[{ts}]").dimmed(),
-                        "HOOK".green().bold(),
-                        summary
-                    );
-                    let _ = ws_tx.send(payload.to_string());
-                    notify.notify_one();
-                }
-                Err(reason) => {
-                    println!(
-                        "{} {} {}",
-                        format!("[{ts}]").dimmed(),
-                        "SKIP".dimmed(),
-                        reason.dimmed()
-                    );
-                }
+                ("200 OK", json!({ "ok": true }))
+            } else {
+                (
+                    "400 Bad Request",
+                    json!({ "ok": false, "error": "hook body must be a JSON object" }),
+                )
             }
-            ("200 OK", json!({ "ok": true }))
         } else {
             (
                 "400 Bad Request",
@@ -3265,5 +3306,117 @@ mod tests {
         hub.prune_expired(retired_at + Duration::from_secs(180) + Duration::from_secs(1));
         assert_eq!(status_of(&mut hub, "obf"), None);
         assert_eq!(status_of(&mut hub, "codex").as_deref(), Some("running"));
+    }
+
+    #[test]
+    fn hook_callbacks_without_session_cwd_or_prompt_are_ignored() {
+        let mut hub = AgentHubState::new(Duration::from_secs(180));
+
+        // The exact phantom shape observed from ZCode: a `PostToolUse` with an
+        // empty/degraded payload used to create `zcode:default` ("ZCode 任务",
+        // "已完成 工具，继续思考") that no real `Stop` could ever close.
+        for body in [
+            json!({}),
+            json!({"tool_response": "ok"}),
+            json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+        ] {
+            assert!(matches!(
+                hub.ingest_hook(AgentKind::Zcode, "PostToolUse", &body),
+                IngestOutcome::Ignored(_)
+            ));
+        }
+        for ev in ["PreToolUse", "PostToolUseFailure", "PermissionRequest"] {
+            assert!(matches!(
+                hub.ingest_hook(AgentKind::Zcode, ev, &json!({})),
+                IngestOutcome::Ignored(_)
+            ));
+        }
+        let p = hub.build_device_payload("desktop2_agent", None, 90, true);
+        assert_eq!(p["items"].as_array().unwrap().len(), 0);
+
+        // A `PostToolUse` carrying a real session id still materializes and can
+        // be closed by a matching `Stop` (normal ZCode behavior unchanged).
+        assert!(matches!(
+            hub.ingest_hook(
+                AgentKind::Zcode,
+                "PostToolUse",
+                &json!({"session_id": "sess_real", "tool_name": "Bash"})
+            ),
+            IngestOutcome::Updated(_)
+        ));
+        assert!(matches!(
+            hub.ingest_hook(
+                AgentKind::Zcode,
+                "Stop",
+                &json!({"session_id": "sess_real"})
+            ),
+            IngestOutcome::Updated(_)
+        ));
+        assert_eq!(
+            hub.tasks.get("zcode:sess_real").map(|t| t.status),
+            Some(TaskStatus::Done)
+        );
+
+        // HTTP body parser rejects empty, malformed, and non-object payloads.
+        assert!(parse_hook_object_body(b"").is_none());
+        assert!(parse_hook_object_body(b"not json").is_none());
+        assert!(parse_hook_object_body(b"null").is_none());
+        assert!(parse_hook_object_body(b"[1,2]").is_none());
+        assert!(parse_hook_object_body(b"{\"session_id\":\"s1\"}").is_some());
+        assert!(parse_hook_object_body(b"{}").is_some());
+    }
+
+    #[test]
+    fn stale_running_cards_retire_after_idle_timeout_but_waiting_prompts_do_not() {
+        let mut hub = AgentHubState::new(Duration::from_secs(600));
+        let t0 = Instant::now();
+
+        hub.ingest_hook(
+            AgentKind::Zcode,
+            "UserPromptSubmit",
+            &json!({"session_id": "sess-stale", "prompt": "跑一个任务"}),
+        );
+        hub.ingest_hook(
+            AgentKind::Zcode,
+            "PermissionRequest",
+            &json!({"session_id": "sess-approval", "prompt": "等待授权", "tool_name": "Bash"}),
+        );
+        // Backdate the stale candidate and the approval prompt 5 hours ago.
+        if let Some(t) = hub.tasks.get_mut("zcode:sess-stale") {
+            t.started_at = t0 - Duration::from_secs(5 * 60 * 60);
+            t.updated_at = t0 - Duration::from_secs(5 * 60 * 60);
+        }
+        if let Some(t) = hub.tasks.get_mut("zcode:sess-approval") {
+            t.updated_at = t0 - Duration::from_secs(5 * 60 * 60);
+        }
+
+        // Activity within the window keeps a task alive (last event 1 hour ago).
+        hub.ingest_hook(
+            AgentKind::Zcode,
+            "UserPromptSubmit",
+            &json!({"session_id": "sess-active", "prompt": "活跃长任务"}),
+        );
+        if let Some(t) = hub.tasks.get_mut("zcode:sess-active") {
+            t.updated_at = t0 - Duration::from_secs(60 * 60);
+        }
+
+        hub.prune_expired(t0);
+        let stale = hub.tasks.get("zcode:sess-stale").unwrap();
+        assert_eq!(stale.status, TaskStatus::Done);
+        assert!(stale.frozen_elapsed_sec.is_some());
+        assert!(stale.detail.contains("长时间无事件已结束"), "{}", stale.detail);
+
+        let approval = hub.tasks.get("zcode:sess-approval").unwrap();
+        assert_eq!(approval.status, TaskStatus::Approval);
+        let active = hub.tasks.get("zcode:sess-active").unwrap();
+        assert_eq!(active.status, TaskStatus::Running);
+
+        // Once retired it is archived through the normal done TTL.
+        hub.prune_expired(t0 + Duration::from_secs(601));
+        assert!(hub.tasks.get("zcode:sess-stale").is_none());
+        assert_eq!(
+            hub.tasks.get("zcode:sess-approval").map(|t| t.status),
+            Some(TaskStatus::Approval)
+        );
     }
 }
